@@ -100,6 +100,9 @@ SCRIPT = os.path.join(HERE, 'observer_excitation.py')
 H0_ARGS = ['--mode', 'sweep', '--arm-mass-kg', '0', '--arm-com-m', '0',
            '--velocity', '0.10', '--soft-start-s', '0.3']
 # Nov 8: the plate counterweight sweep (Level 2, plate off the arm line), park forced HIGH.
+# Nov 29 (STAGE2_SPECS 2.1): probe-range bare sweep, act 85-112 at the probe's 0.15 rad/s
+PR_ARGS = ['--mode', 'sweep', '--arm-mass-kg', '0', '--arm-com-m', '0', '--velocity', '0.15',
+           '--soft-start-s', '0.3', '--i-max', '10', '--bottom-deg', '85', '--top-deg', '112']
 PL_ARGS = ['--mode', 'sweep', '--arm-mass-kg', '1.137', '--arm-com-m', '0.213',
            '--velocity', '0.10', '--soft-start-s', '0.3', '--bottom-deg', '30',
            '--i-max', '8.5', '--park', 'high']
@@ -514,7 +517,15 @@ def section1():
         '--i-max 11 (above the 10 A ceiling)': H0_ARGS + ['--i-max', '11'],
         '--i-max 5 (below 5.5)': H0_ARGS + ['--i-max', '5'],
         '--bottom-deg 25': H0_ARGS + ['--bottom-deg', '25'],
-        '--bottom-deg 61': H0_ARGS + ['--bottom-deg', '61'],
+        '--bottom-deg 96 (Nov 29: max 95)': H0_ARGS + ['--bottom-deg', '96'],
+        '--top-deg 112.5 (max 112)': H0_ARGS + ['--top-deg', '112.5'],
+        '--top-deg 99 (min 100)': H0_ARGS + ['--top-deg', '99'],
+        '--top-deg with sine': ['--mode', 'sine', '--freq-hz', '0.3', '--arm-mass-kg', '0',
+                                '--arm-com-m', '0', '--top-deg', '105'],
+        '--top-deg with --no-spring': ['--mode', 'sweep', '--arm-mass-kg', '0', '--arm-com-m', '0',
+                                       '--no-spring', '--bottom-deg', '20', '--top-deg', '105'],
+        '--top-deg NaN': H0_ARGS + ['--top-deg', 'nan'],
+        'probe range too short (85-100 at 0.15: span < 20)': PR_ARGS[:-4] + ['--bottom-deg', '85', '--top-deg', '100'],
         '--bottom-deg with sine': ['--mode', 'sine', '--freq-hz', '0.3', '--arm-mass-kg', '0',
                                    '--arm-com-m', '0', '--bottom-deg', '45'],
         'a load with no --park (auto is refused with a load, Nov 8)': PL_ARGS[:-2],
@@ -929,6 +940,70 @@ def section4d():
         os.remove(r['csv'])
 
 
+def section4e():
+    print("4e. Probe-range sweep (Nov 29, STAGE2_SPECS 2.1): " + ' '.join(PR_ARGS))
+    # The second case: near the top the L1 spring barely beats friction, so the empty arm can rest
+    # ~8 deg short of the stop (TABLES_NOV29 finding 2). A weak spring (0.3 N m < static friction)
+    # holds the fake arm where it starts; the approach then has to push it UP to 112.
+    for start, label, yfn in ((116.5, 'arm at the stop', None),
+                              (108.5, 'L1 arm resting 8 deg short', lambda act: 0.3)):
+        clock = Clock()
+        fake = PosFake(clock, start_deg=start, top_stop_deg=116.5, y_fn=yfn)
+        r = invoke(PR_ARGS, fake, clock)
+        WRITE_LOG[f'4e. probe-range sweep, {label}'] = compress(fake.writes, fake.calls)
+        check(f"[{label}] completes, exit 0, CSV written", r['rc'] == 0 and r['csv'] is not None,
+              f"rc {str(r['rc'])[:200]}")
+        if not r['csv']:
+            print(r['out'][-3000:])
+            continue
+        seen, rows = phases(r['csv'])
+        # top 112 is above the HIGH park (110): a bare sweep ends past it, so there is no park
+        # phase (park_and_disable skips the move) and END still says PARK: parked
+        check(f"[{label}] phases approach -> down -> dwell -> up (no park move: ended above 110)",
+              seen[:4] == ['approach', 'down', 'dwell', 'up'], ' -> '.join(seen))
+        legs = [x for x in rows if x['phase'] in ('down', 'dwell', 'up')]
+        hi = max(math.degrees(float(x['pos'])) for x in legs)
+        lo = min(math.degrees(float(x['pos'])) for x in legs)
+        check(f"[{label}] sweep spans ~85 to ~112 deg (turn-around overshoot < 2 deg)",
+              84.0 < lo < 86.5 and 110.5 < hi < 114.0,
+              f"{lo:.2f} .. {hi:.2f}")
+        goals = [v for _, n, v in fake.writes if n == 'goal_position']
+        gmax = max(goals[1:])          # goals[0] = the start position (no lurch)
+        check(f"[{label}] first goal = start; no later goal above max(start, 112 deg)",
+              abs(goals[0] - math.radians(start)) < math.radians(1.0)
+              and gmax <= max(goals[0], math.radians(112.0)) + 1e-9,
+              f"first {math.degrees(goals[0]):.2f}, max later {math.degrees(gmax):.3f}")
+        hdr = open(r['csv']).read()
+        check(f"[{label}] header records top_deg=112 and bottom_deg=85",
+              'top_deg=112' in hdr and 'bottom_deg=85' in hdr)
+        tab = sweep_tables(r['csv'])
+        check(f"[{label}] sweep_tables parses it: bins vest 165..180 (overlap 165-170 with the tables)",
+              len(tab) >= 4 and tab[0, 0] <= 165.5 and tab[-1, 0] >= 179.5,
+              f"{len(tab)} bins, vest {tab[0, 0]:.0f}..{tab[-1, 0]:.0f}")
+        a = [abs(float(x['present_iq'])) for x in rows if x['phase'] != 'park']
+        check(f"[{label}] current under the 9.5 A x3 abort", max(a) < 9.5, f"max {max(a):.2f} A")
+        check(f"[{label}] CSV END: complete, PARK: parked",
+              '# END: complete' in csv_end(r['csv']) and '# PARK: parked' in csv_end(r['csv']),
+              csv_end(r['csv']))
+        # --i-max 10: after the confirmed disable, limit_i_max is restored to 5.5 (Oct 28 design)
+        check(f"[{label}] ends goal_iq 0 -> torque_enable 0 (confirmed) -> limit_i_max 5.5, nothing after",
+              [(n, v) for _, n, v in fake.writes[-3:]] == [('goal_iq', 0.0), ('torque_enable', 0),
+                                                           ('limit_i_max', 5.5)] and fake.te == 0,
+              compress(fake.writes[-3:]))
+        os.remove(r['csv'])
+    # default runs unchanged: top stays 100
+    r = run_h0('4e. H0 default still tops at 100')
+    if r['csv']:
+        _, rows = phases(r['csv'])
+        hi = max(math.degrees(float(x['pos'])) for x in rows if x['phase'] in ('down', 'dwell', 'up'))
+        check("default H0 sweep still tops out at ~100 deg (turn-around overshoot < 2)", 98.5 < hi < 102.0,
+              f"{hi:.2f}")
+        check("default header records top_deg=100", 'top_deg=100' in open(r['csv']).read())
+        os.remove(r['csv'])
+    else:
+        check("default H0 sweep ran", False, str(r['rc'])[:200])
+
+
 def section5():
     print("5. Runtime aborts: each parks or releases, then disables")
     cases = [
@@ -1235,7 +1310,8 @@ def section4c():
 
 def main():
     import traceback
-    for sec in (section1, section2, section3, section4, section4b, section4c, section4d, section5):
+    for sec in (section1, section2, section3, section4, section4b, section4c, section4d, section4e,
+                section5):
         try:
             sec()
         except Exception:

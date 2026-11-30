@@ -19,6 +19,13 @@ config.IQ_CEILING (10 A), for stronger spring settings. The aborts scale with it
 5.0 / 5.3 / 5.0). Restored to 5.5 after a confirmed disable.
 --bottom-deg D (Oct 28): lowest point of the sweep, 30 (default) to 60 deg. The
 down-leg current peaks near the bottom, so a stronger spring needs a higher one.
+(Nov 29, STAGE2_SPECS 2.1: up to 95 deg, for the short probe-range sweeps.)
+
+--top-deg T (Nov 29, STAGE2_SPECS 2.1): highest point of the sweep, 100 (default)
+to 112 deg, sweep only. The probe-range tables (vest ~157-184) need bare sweeps
+up near the top stop (provisional homing: stop 116.5, the L1 arm can rest at
+~108.5). The sweep envelope's top follows T; every other mode keeps 100. Goals
+stay clamped to MAX_ANGLE (118), and the park stays at 110 (HIGH) or 24 (LOW).
 
 --no-spring (Nov 5, STATE 8 #37): the friction map. Bare rig with NO spring
 installed, sweep only. Without a spring the released arm DROPS to the bottom
@@ -91,7 +98,8 @@ opens and the script refuses if it is < MIN_CONST_SPAN_DEG.
 ENVELOPE (checked BEFORE enabling; the script refuses to start if violated)
 --------
   * the excitation trajectory stays inside actuator ENVELOPE_MIN_DEG ..
-    ENVELOPE_MAX_DEG (20..100 deg). The only motion outside it is the
+    ENVELOPE_MAX_DEG (20..100 deg; a sweep's top may be raised to --top-deg,
+    <= 112, Nov 29). The only motion outside it is the
     approach from the rest position (the load rests on the top stop at
     115-119 deg and cannot be repositioned by hand -- same handling as
     validate_model.py) down to the start of the trajectory.
@@ -139,6 +147,9 @@ IQ_ABORT_COUNT = 3           # ...for this many consecutive samples
 IQ_TRIP_A = 5.3              # A, |present_iq| immediate abort (one sample)
 MIN_SOFT_START_S = 0.3       # s, floor on --soft-start-s
 MIN_CONST_SPAN_DEG = 20.0    # deg, sweep legs must have this much at full speed
+SWEEP_TOP_DEFAULT_DEG = 100.0  # --top-deg default (the Oct-Nov sweeps)
+SWEEP_TOP_MAX_DEG = 112.0      # Nov 29: >= 4.5 deg below the provisional top stop (116.5)
+SWEEP_BOTTOM_MAX_DEG = 95.0    # Nov 29: short probe-range sweeps (was 60)
 
 # --- J sine test (--j-sine; PLAN Block 4b, pinned 2026-10-15) -------------------
 # Small, fast sines on the BARE rig to identify J from how the in-phase motor
@@ -187,7 +198,9 @@ _ap.add_argument('--cycles', type=int, default=5,
 _ap.add_argument('--i-max', type=float, default=5.5,
                  help='per-run current limit, 5.5-10 A (aborts scale with it)')
 _ap.add_argument('--bottom-deg', type=float, default=30.0,
-                 help='lowest point of the sweep, 30-60 deg (default 30)')
+                 help='lowest point of the sweep, 30-95 deg (default 30)')
+_ap.add_argument('--top-deg', type=float, default=100.0,
+                 help='highest point of the sweep, 100-112 deg (default 100; sweep only)')
 _ap.add_argument('--no-spring', action='store_true',
                  help='friction map: bare rig, NO spring installed, sweep only '
                       '(arm starts low, parks low, --bottom-deg down to 20)')
@@ -208,7 +221,7 @@ if not SAFETY_CHECKS_CONFIRMED:
 # NaN compares False against everything, so it would slip through every
 # envelope check below. Reject non-finite values first.
 for _name in ('arm_mass_kg', 'arm_com_m', 'velocity', 'soft_start_s',
-              'freq_hz', 'amp_deg', 'center_deg', 'i_max', 'bottom_deg'):
+              'freq_hz', 'amp_deg', 'center_deg', 'i_max', 'bottom_deg', 'top_deg'):
     _v = getattr(_args, _name)
     if _v is not None and not math.isfinite(_v):
         _ap.error(f"--{_name.replace('_', '-')} must be finite")
@@ -233,10 +246,18 @@ if _args.arm_mass_kg > 0 and _args.park == 'auto':
               "can pick the wrong stop (Nov 8). Pick from a same-session bare sweep: "
               "spring - rig - load > 0 up to the top -> high.")
 _BOTTOM_MIN = NO_SPRING_BOTTOM_MIN_DEG if NO_SPRING else 30.0
-if not _BOTTOM_MIN <= _args.bottom_deg <= 60.0:
-    _ap.error(f"--bottom-deg must be {_BOTTOM_MIN:g}-60 deg")
+if not _BOTTOM_MIN <= _args.bottom_deg <= SWEEP_BOTTOM_MAX_DEG:
+    _ap.error(f"--bottom-deg must be {_BOTTOM_MIN:g}-{SWEEP_BOTTOM_MAX_DEG:g} deg")
 if _args.mode != 'sweep' and _args.bottom_deg != 30.0:
     _ap.error("--bottom-deg only applies to --mode sweep")
+if not SWEEP_TOP_DEFAULT_DEG <= _args.top_deg <= SWEEP_TOP_MAX_DEG:
+    _ap.error(f"--top-deg must be {SWEEP_TOP_DEFAULT_DEG:g}-{SWEEP_TOP_MAX_DEG:g} deg")
+if _args.mode != 'sweep' and _args.top_deg != SWEEP_TOP_DEFAULT_DEG:
+    _ap.error("--top-deg only applies to --mode sweep")
+if NO_SPRING and _args.top_deg != SWEEP_TOP_DEFAULT_DEG:
+    _ap.error("--top-deg is for the spring tables, not the --no-spring friction map")
+if _args.top_deg <= _args.bottom_deg:
+    _ap.error("--top-deg must be above --bottom-deg")
 # Current aborts scale with the per-run limit (defaults: 5.0 / 5.3 / 5.0 A).
 IQ_ABORT_A = _args.i_max - 0.5
 IQ_TRIP_A = _args.i_max - 0.2
@@ -269,7 +290,7 @@ if J_SINE:
 SINE_GOAL_V_CAP = J_SINE_MAX_GOAL_VELOCITY if J_SINE else MAX_GOAL_VELOCITY
 
 # --- Sweep (validate_model.py's legs, clipped to the envelope) --------------
-SWEEP_TOP_DEG = 100.0
+SWEEP_TOP_DEG = _args.top_deg       # default 100 (Nov 29: up to 112 for the probe range)
 SWEEP_BOTTOM_DEG = _args.bottom_deg   # default 30; was 20: bare down-leg |iq| peaks ~4.8 A at 20
                              # deg vs ~4.65 A at 30 (see IQ_ABORT_A)
 DECEL_RAD = VELOCITY * SOFT_START   # distance over which to decelerate
@@ -455,7 +476,7 @@ else:
         _ap.error("--freq-hz only applies to --mode sine")
     FREQ_HZ = AMP_DEG = CENTER_DEG = CYCLES = None
     if not (ENVELOPE_MIN_DEG <= SWEEP_BOTTOM_DEG < SWEEP_TOP_DEG
-            <= ENVELOPE_MAX_DEG):
+            <= max(ENVELOPE_MAX_DEG, SWEEP_TOP_MAX_DEG)):
         raise SystemExit("REFUSED: sweep endpoints outside the envelope.")
     # Deceleration occupies the last VELOCITY*SOFT_START of each leg (DECEL_RAD);
     # the accel ramp covers about half that. Charge a full VELOCITY*SOFT_START to
@@ -854,6 +875,7 @@ try:
             f"velocity={VELOCITY} soft_start_s={SOFT_START} freq_hz={FREQ_HZ} "
             f"amp_deg={AMP_DEG} center_deg={CENTER_DEG} cycles={CYCLES} "
             f"j_sine={J_SINE} i_max={LIMIT_I_MAX:g} bottom_deg={SWEEP_BOTTOM_DEG:g} "
+            f"top_deg={SWEEP_TOP_DEG:g} "
             f"no_spring={NO_SPRING}\n")
     f.write(f"# units: t s since the enable command (time.monotonic), taken at "
             f"the start of the cycle (before the goal write); loop_dt s; "
