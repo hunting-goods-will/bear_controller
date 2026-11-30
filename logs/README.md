@@ -22,6 +22,23 @@ Oct 28); L2 = Level 2, Low zone (from Oct 29). "no data" = header/footer only, n
 folder notes below discuss this file (reviews and corrections live there, e.g. watchdog T4).
 Paths are under `logs/`.
 
+### 2026-11-29 (spring not recorded in the files)
+
+Wrench runs: 1.137 kg plate, r 0.213 m.
+
+| File | Run type | Key arguments | Outcome | git |
+|---|---|---|---|---|
+| `phase2/stiff_band/stiff_band_id1_20261129_201903.csv.gz` | stiff-band readout (read-only) | "right, new bracket, stops" | - | - |
+| `phase2/stiff_band/stiff_band_id1_20261129_203757.csv.gz` | stiff-band readout (read-only) | no label | - | - |
+| `phase2/stiff_band/stiff_band_id1_20261129_204047.csv.gz` | stiff-band readout (read-only) | no label | - | - |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_205013.csv.gz` | H0 sweep | i_max 8.5, bottom_deg 30, soft_start 0.3 s, velocity 0.10 | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_205129.csv.gz` | H0 sweep | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_205507.csv.gz` | H0 sweep | i_max 8.5, bottom_deg 60, soft_start 0.3 s, velocity 0.10 | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_205554.csv.gz` | H0 sweep | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_205934.csv.gz` | H0 sweep, 1.137 kg plate | i_max 8.5, bottom_deg 30, --park high (model said LOW) | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_210154.csv.gz` | H0 sweep, 1.137 kg plate | i_max 10, bottom_deg 45, --park high (model said LOW) | abort -- \|present_iq\| > 9.5 A for 3 consecutive samples (last 9.592 A at 46.5 deg); parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_210220.csv.gz` | H0 sweep, 1.137 kg plate | i_max 10, bottom_deg 45, --park high (model said LOW) | complete; parked | not recorded |
+
 ### 2026-11-14 (v2 bench L1 and v2 worn L3 runs)
 
 A refused v2 worn run (140937, "watchdog read back 0 us, wrote 10000 us", no data) was deleted.
