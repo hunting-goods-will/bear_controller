@@ -42,6 +42,13 @@ Wrench runs: 1.137 kg plate, r 0.213 m.
 | `phase2/observer_csvs/observer_sweep_wrench_20261129_230206.csv.gz` | H0 sweep, 1.137 kg plate | same as above | complete; parked | not recorded |
 | `phase2/observer_csvs/observer_sweep_bare_20261129_230352.csv.gz` | H0 sweep | i_max 8.5, bottom_deg 60, soft_start 0.3 s, velocity 0.10 | complete; parked | not recorded |
 | `phase2/observer_csvs/observer_sweep_bare_20261129_230420.csv.gz` | H0 sweep | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_231437.csv.gz` | H0 sweep | i_max 8.5, bottom_deg 30, soft_start 0.3 s, velocity 0.10 | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_231516.csv.gz` | H0 sweep | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_231706.csv.gz` | H0 sweep | i_max 8.5, bottom_deg 60, soft_start 0.3 s, velocity 0.10 | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261129_231733.csv.gz` | H0 sweep | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_232040.csv.gz` | H0 sweep, 1.137 kg plate | i_max 8.5, bottom_deg 30, --park high (model said LOW) | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_232242.csv.gz` | H0 sweep, 1.137 kg plate | i_max 10, bottom_deg 50, --park high (model said LOW) | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_wrench_20261129_232316.csv.gz` | H0 sweep, 1.137 kg plate | same as above | complete; parked | not recorded |
 
 ### 2026-11-14 (v2 bench L1 and v2 worn L3 runs)
 
