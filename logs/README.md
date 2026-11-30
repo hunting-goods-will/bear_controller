@@ -22,6 +22,20 @@ Oct 28); L2 = Level 2, Low zone (from Oct 29). "no data" = header/footer only, n
 folder notes below discuss this file (reviews and corrections live there, e.g. watchdog T4).
 Paths are under `logs/`.
 
+### 2026-11-30 (spring not recorded in the files)
+
+Short bare sweeps over the top band with the new `--top-deg` option (`2c23550`), about 10 s planned each.
+The headers still print `envelope_deg=20.0..100.0` even with `--top-deg 112`.
+
+| File | Run type | Key arguments | Outcome | git |
+|---|---|---|---|---|
+| `phase2/observer_csvs/observer_sweep_bare_20261130_000914.csv.gz` | H0 sweep (short, top band) | i_max 10, bottom_deg 85, top_deg 112, soft_start 0.3 s, velocity 0.15 | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_000939.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_002236.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_002250.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_002352.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_002407.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+
 ### 2026-11-29 (spring not recorded in the files)
 
 Wrench runs: 1.137 kg plate, r 0.213 m.
