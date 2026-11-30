@@ -26,6 +26,7 @@ Paths are under `logs/`.
 
 Short bare sweeps over the top band with the new `--top-deg` option (`2c23550`), about 10 s planned each.
 The headers still print `envelope_deg=20.0..100.0` even with `--top-deg 112`.
+Run 011350 ended with `limit_i_max` NOT restored (read back 10.0, wrote 5.5 A).
 
 | File | Run type | Key arguments | Outcome | git |
 |---|---|---|---|---|
@@ -35,6 +36,10 @@ The headers still print `envelope_deg=20.0..100.0` even with `--top-deg 112`.
 | `phase2/observer_csvs/observer_sweep_bare_20261130_002250.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
 | `phase2/observer_csvs/observer_sweep_bare_20261130_002352.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
 | `phase2/observer_csvs/observer_sweep_bare_20261130_002407.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_011050.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_011118.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_011319.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261130_011350.csv.gz` | H0 sweep (short, top band) | same as above | complete; parked; limit_i_max NOT restored (read back 10.0, wrote 5.5): power-cycle needed before the next script | not recorded |
 
 ### 2026-11-29 (spring not recorded in the files)
 
