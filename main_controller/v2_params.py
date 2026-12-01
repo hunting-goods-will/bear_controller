@@ -101,7 +101,9 @@ CAP_CHOICES_A = (5.5, 8.0)
 TRIP_3X_ABOVE_CAP_A = 0.2          # over-current: cap + 0.2 A for 3 samples
 TRIP_1X_ABOVE_CAP_A = 0.5          # or cap + 0.5 A once
 LIMIT_ABOVE_CAP_A = 0.7            # firmware limit_i_max = cap + 0.7 (8.7 A at 8.0)
-I_MAX_RESTORE_A = 5.5              # config.MAX_IQ, restored after a confirmed disable
+I_MAX_RESTORE_A = 5.5              # the highest limit_i_max a script may START from (preflight).
+                                   # Scripts restore the value they FOUND (the Nov 29 dump reads
+                                   # 5.0 at power-up; config.MAX_IQ says 5.5: Sam to reconcile).
 
 # ---- Shaping (V2 §7) ------------------------------------------------------------------
 RATE_UP_NM_S = 4.0                 # applied to the FINAL output (review #14, Nov 11)
@@ -184,14 +186,17 @@ RUN_CAP_WORN_S = 60.0
 # The probe is a short sweep, run with the cuff EMPTY, in the same Position Mode, gains and
 # limits as observer_excitation.py's table sweeps, so its reading is the table method itself.
 PROBE_ACT_DEG = 98.0               # theta_p, act (vest 170); read band vest 171.5-175.5.
-                                   # PROBE_RANGE_RESULTS_NOV30 v1.1 (A10, Sam's OK pending): min
+                                   # PROBE_RANGE_RESULTS_NOV30 v1.1 (A10, OK'd by Sam Nov 30): min
                                    # gap 1.56 N m, and the band stays below L3's drop above vest
                                    # 176, so a +-2 deg frame shift moves L3's reading <= 0.24.
 PROBE_SPEED_RAD_S = 0.15
 PROBE_RAMP_S = 0.2                 # soft start / stop of each leg
 PROBE_DWELL_S = 0.3
 PROBE_STILL_S, PROBE_STILL_SPAN_DEG = 0.5, 0.1
-PROBE_ABOVE_DEG = 6.0              # the rest angle must be >= theta_p + this
+PROBE_ABOVE_DEG = 6.5              # the rest angle must be >= theta_p + this. 6.5 keeps the
+                                   # read band's top (+5.5) above the down leg's start ramp
+                                   # (0.86 deg at 0.15 rad/s, 0.2 s): 5.5 + 0.86 < 6.5
+                                   # (Claude Code review, Nov 30; probe.py asserts it).
 PROBE_REST_MAX_DEG = 118.0         # ... and below MAX_ANGLE (homing sanity)
 PROBE_BUDGET_S = 10.0              # stillness check start -> DONE / NO LEVEL (Sam, Nov 29)
 PROBE_ABORT_S = 9.9                # the loops abort here, so the disable is done inside 10.0 s
@@ -206,4 +211,27 @@ PROBE_TRACK_DEG = 4.0               # goal - position. Position Mode lags ~1.4 d
 PROBE_SPEED_TRIP_RAD_S = 0.30
 PROBE_I_MAX_A = 10.0               # aborts 9.5 A x3, trip 9.8 A (observer_excitation's rule)
 PROBE_TEMP_MAX_C = 50.0
-PROBE_MIN_SAMPLES = 40             # per leg in the read band (~0.27 s at 0.15 rad/s, 500 Hz)
+PROBE_MIN_SAMPLES = 40             # per leg in the read band (the 250 Hz probe loop gets ~116)
+
+
+# ---- Power-up configuration (Nov 29 config dumps, id 1; identical before and after the re-home)
+# run_v2 refuses unless the actuator reads these: Position-Mode settings left in RAM by a sweep
+# or a probe (gains, velocity/acceleration limits, position limits) must never reach a worn run.
+# Changed flash -> update these from a fresh config_dump.py, never loosen the check.
+POWERUP_CONFIG = {
+    'p_gain_iq': 0.02, 'i_gain_iq': 0.02, 'd_gain_iq': 0.0,
+    'p_gain_id': 0.02, 'i_gain_id': 0.02, 'd_gain_id': 0.0,
+    'p_gain_velocity': 1.0, 'i_gain_velocity': 0.01, 'd_gain_velocity': 0.0,
+    'p_gain_position': 0.0, 'i_gain_position': 0.0, 'd_gain_position': 0.0,
+    'limit_velocity_max': 1000.0, 'limit_acc_max': 50.0,
+    'limit_position_min': -50.26548385620117, 'limit_position_max': 50.26548385620117,
+}
+POWERUP_RTOL, POWERUP_ATOL = 1e-4, 1e-6     # float32 read-backs
+
+
+def close(read, want, rtol=POWERUP_RTOL, atol=POWERUP_ATOL):
+    """True only if read is a finite number within tolerance of want (None and NaN fail)."""
+    try:
+        return abs(float(read) - want) <= atol + rtol * abs(want)
+    except (TypeError, ValueError):
+        return False

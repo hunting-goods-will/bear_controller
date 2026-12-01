@@ -4,6 +4,26 @@ import math
 import time
 
 
+def _close(read, want, atol):
+    """True only if read is a finite number within atol of want (None and NaN fail)."""
+    try:
+        return abs(float(read) - want) <= atol
+    except (TypeError, ValueError):
+        return False
+
+
+def _clamp(iq, lim):
+    """Clamp a current command to +-lim. A non-finite command (NaN, inf) becomes 0, never
+    +-lim (Claude Code re-review, Nov 30: max/min turned a NaN into +lim)."""
+    try:
+        iq = float(iq)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(iq):
+        return 0.0
+    return max(-lim, min(lim, iq))
+
+
 class BearInterface:
     # enable_position_mode(): how long to wait for the goal_position read-back
     # to reach the new goal. The read-back is the firmware's motion-profiled
@@ -140,7 +160,7 @@ class BearInterface:
 
         # The arm must still be there, or enabling would lurch to the goal.
         (pos,), _ = self.bear.get_present_position(self.id)[0]
-        if pos is None or abs(pos - initial_position) > math.radians(1.0):
+        if not _close(pos, initial_position, math.radians(1.0)):     # None and NaN refuse too
             raise RuntimeError(f"enable refused: present_position {pos} is more "
                                f"than 1 deg from the goal {initial_position:.5f} rad")
 
@@ -206,7 +226,7 @@ class BearInterface:
         not your own running total, or you'll silently diverge from
         what the hardware is really doing once you hit the clamp."""
         lim = getattr(self, 'max_iq', MAX_IQ)
-        iq = max(-lim, min(lim, iq))
+        iq = _clamp(iq, lim)
         self.bear.set_goal_iq((self.id, iq))
         return iq
 
@@ -249,11 +269,11 @@ class BearInterface:
         silently ignores it.
         """
         lim = getattr(self, 'max_iq', MAX_IQ)
-        iq = max(-lim, min(lim, iq_command))
+        iq = _clamp(iq_command, lim)
         regs = self.LOOP_READ_REGS_V if with_voltage else self.LOOP_READ_REGS
         values, err = self.bear.bulk_read_write(
             [self.id], regs, ['goal_iq'], [[iq]])[0]
-        if err is None or any(v is None for v in values):
+        if err is None or any(v is None or v != v for v in values):   # NaN = a failed read
             return None, None
         pos, vel, iq_meas, temp_w, temp_p = values[:5]
         out = {'position': pos, 'velocity': vel, 'iq': iq_meas,
@@ -319,7 +339,7 @@ class BearInterface:
             raise RuntimeError(f"min_voltage not changed: torque_enable reads {te}, need 0")
         self.bear.set_min_voltage((self.id, volts))
         (rb,), _ = self.bear.get_min_voltage(self.id)[0]
-        if rb is None or abs(rb - volts) > 1e-3:
+        if not _close(rb, volts, 1e-3):               # None and NaN fail (review, Nov 30)
             raise RuntimeError(f"min_voltage read back {rb}, wrote {volts} V")
         return rb
 
@@ -344,12 +364,14 @@ class BearInterface:
         # Up to 3 write + read-back attempts: a single register write is sometimes lost on
         # this bus (Oct 13 torque_enable; Nov 30 01:13 sweep: the 5.5 A restore read back 10.0).
         # Disabled, and each attempt is confirmed, so a retry cannot do harm.
-        for _attempt in range(3):
+        self.last_limit_attempts = None
+        for attempt in range(1, 4):
             self.bear.set_limit_i_max((self.id, amps))
             (rb,), _ = self.bear.get_limit_i_max(self.id)[0]
-            if rb is not None and abs(rb - amps) <= 1e-3:
+            if _close(rb, amps, 1e-3):
+                self.last_limit_attempts = attempt     # > 1: a write was lost and retried
                 break
-        if rb is None or abs(rb - amps) > 1e-3:
+        if not _close(rb, amps, 1e-3):                # None and NaN fail (review, Nov 30)
             # The firmware's real limit is the read-back: never let the clamp sit above it
             cands = [getattr(self, 'max_iq', MAX_IQ), amps]
             if rb is not None and rb == rb and rb > 0:

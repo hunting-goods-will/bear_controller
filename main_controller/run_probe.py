@@ -10,16 +10,19 @@ probe_<wearer>_latest.json); run_v2.py --probe-file <that file> then uses the le
 WHAT IT DOES (STAGE2 1c; numbers in v2_params PROBE_*):
   1. Reads only: disabled, no error, temperature < 50 C, pack >= 21.6 V, the probe angle
      inside the tables. Then waits for the arm to be still (span < 0.1 deg over 0.5 s); the
-     10 s budget starts here. The arm must rest in the top region (act >= theta_p + 6):
+     10 s budget starts here. The arm must rest in the top region (act >= theta_p + 6.5):
      a vest arm resting there means the cuff is empty.
-  2. Writes the table sweeps' Position-Mode settings (gains, limit_i_max 10 A, velocity 1,
-     acc 5, position limits theta_p - 10 .. 125 deg), each read back. Enables Position Mode
-     at the rest angle (bear_interface.enable_position_mode).
+     It refuses, before any write, if the sweep can't finish inside the budget.
+  2. Reads every setting it will change (and the mode). Writes the table sweeps' Position-Mode
+     settings (gains, velocity 1, acc 5, position limits theta_p - 10 .. 125 deg), each
+     written and read back in turn, then limit_i_max 10 A (set_current_limit). Enables
+     Position Mode at the rest angle once the setpoint has settled, and checks the budget again.
   3. A short sweep: down to theta_p at 0.15 rad/s, a 0.3 s dwell, back up to the rest angle.
      Each 4 ms: goal write, one bulk read (position, velocity, iq, temperatures, voltage).
-  4. Disables (confirmed), then restores limit_i_max 5.5 A and the position limits it found
-     (the new bracket's bottom stop is below 5 deg: a limit left at 5 deg would latch Joint
-     Limit as soon as the wearer lowers the arm).
+  4. Disables (confirmed; Ctrl-C is ignored from here to the end), then restores EVERY
+     setting it changed, and the mode, to the value it found (Claude Code review, Nov 30:
+     run_v2 must never start on Position-Mode settings; run_v2 also refuses unless the
+     actuator reads its power-up configuration, v2_params.POWERUP_CONFIG).
   5. Reading = the sweep-table method on the read band; level = the one table within
      0.5 N m. Prints DONE (level) or NO LEVEL (why) and the time used.
 
@@ -30,9 +33,9 @@ last goal by the firmware, at <= 10 A. The e-stop works in every mode.
 
 ABORTS -> disable at once (the spring returns the empty arm to the top, as when you let go
 of it), NO LEVEL, the reason in the file: error byte or e-stop bit; a failed read; |iq| >=
-9.8 A once or >= 9.5 A x3; tracking error > 2 deg; position-derived speed > 0.3 rad/s; the
+9.8 A once or >= 9.5 A x3; tracking error > 4 deg; position-derived speed > 0.3 rad/s; the
 20 ms mean torque outside the band (an arm or a hand: probe.band); temperature >= 50 C;
-a loop gap > 10 ms; the 10 s budget; Ctrl-C.
+a loop gap > 10 ms; the 9.9 s loop stop; Ctrl-C. A NaN read counts as a failed read.
 
 A STEADY moderate pull or push on the arm during the read band looks like another spring
 (the same limit as C2) and can't be told apart; STAGE2 S-a covers a probe one level too weak.
@@ -46,6 +49,7 @@ import argparse
 import csv
 import math
 import os
+import signal
 import time
 
 from main_controller.bear_interface import BearInterface
@@ -70,11 +74,65 @@ SETTINGS = [
     ('p_gain_id', 0.02), ('i_gain_id', 0.02), ('d_gain_id', 0.0),
     ('p_gain_velocity', 4.5), ('i_gain_velocity', 0.001), ('d_gain_velocity', 0.0),
     ('p_gain_position', 5.0), ('i_gain_position', 0.0), ('d_gain_position', 0.2),
-    ('limit_i_max', P.PROBE_I_MAX_A), ('limit_velocity_max', 1.0), ('limit_acc_max', 5.0),
+    ('limit_velocity_max', 1.0), ('limit_acc_max', 5.0),
     ('limit_position_min', math.radians(LIMIT_POS_MIN_DEG)),
     ('limit_position_max', math.radians(LIMIT_POS_MAX_DEG)),
 ]
 RB_RTOL, RB_ATOL = 1e-4, 1e-6
+# limit_i_max is NOT in SETTINGS: it goes through iface.set_current_limit (which keeps the
+# software clamp in step with the firmware limit).
+
+
+def set_confirmed(bear, i, name, val, tries=3):
+    """Write one register and read it back, up to `tries` times. Returns the attempts used.
+    Raises RuntimeError if it never reads back (None and NaN never match)."""
+    rb = None
+    for attempt in range(1, tries + 1):
+        getattr(bear, 'set_' + name)((i, val))
+        (rb,), _ = getattr(bear, 'get_' + name)(i)[0]
+        if P.close(rb, val, RB_RTOL, RB_ATOL):
+            return attempt
+    raise RuntimeError(f"{name} read back {rb}, wrote {val} ({tries} attempts)")
+
+
+class SigInt:
+    """SIGINT handler from the first write on (Claude Code reviews, Nov 30). It NEVER raises: it
+    only records the request. The probe checks it at fixed points (after each setting write,
+    after the limit, before motion, every loop) and aborts there with a synchronous
+    KeyboardInterrupt. So no Ctrl-C, at any moment, can land inside the disable or the restore:
+    there is no window to time. Installed before the first write; the old handler comes back in
+    a finally. Ctrl-\\ and kill still work."""
+
+    def __init__(self):
+        self.requested = False
+        self.count = 0          # SIGINTs received
+        self.acted = 0          # 1 once a check point has aborted on one
+
+    def __call__(self, signum, frame):
+        self.count += 1
+        self.requested = True
+
+    def check(self):
+        """Call at a safe point: abort (into the cleanup) if Ctrl-C was pressed."""
+        if self.requested and not self.acted:
+            self.acted = 1
+            raise KeyboardInterrupt
+
+
+def install_sigint(handler):
+    """Returns the old handler, or None if it can't be installed (not the main thread)."""
+    try:
+        return signal.signal(signal.SIGINT, handler)
+    except (ValueError, OSError):
+        return None
+
+
+def restore_sigint(old):
+    if old is not None:
+        try:
+            signal.signal(signal.SIGINT, old)
+        except (ValueError, OSError):
+            pass
 
 
 class Abort(Exception):
@@ -93,7 +151,7 @@ def parse(argv=None):
 
 def bulk(iface):
     values, err = iface.bear.bulk_read([iface.id], READ_REGS)[0]
-    if err is None or any(v is None for v in values):
+    if err is None or any(v is None or v != v for v in values):     # NaN = a failed read
         raise Abort("read failed")
     return values, err
 
@@ -105,6 +163,8 @@ def main(argv=None):
     if not PR.table_ok():
         raise SystemExit(f"REFUSED: theta_p act {P.PROBE_ACT_DEG:g} deg's read band is outside "
                          f"the tables in v2_params.")
+    if not PR.ramp_ok():
+        raise SystemExit("REFUSED: the read band overlaps a leg's speed ramp (v2_params PROBE_*).")
     os.makedirs(LOG_SUBDIR, exist_ok=True)
     stamp = time.strftime('%Y%m%d_%H%M%S')
     base = os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_{stamp}")
@@ -113,9 +173,12 @@ def main(argv=None):
     rows, notes = [], []
     result = {'level': 0, 'reason': 'not started'}
     t0 = None
-    armed = limits_written = False
-    orig = {}
+    armed = False
+    found = {}                     # every register the probe changes, as read before any write
     t_done = None
+    old_sigint = None
+    sigint = SigInt()
+    t_disabled = None
     try:
         # ---- 1. reads only --------------------------------------------------------------
         (te,), err = bear.get_torque_enable(i)[0]
@@ -123,13 +186,14 @@ def main(argv=None):
             raise SystemExit(f"REFUSED: torque_enable={te}, error byte "
                              f"{err if err is None else hex(err)}; need 0 and 0x80.")
         (lim,), _ = bear.get_limit_i_max(i)[0]
-        if lim is None or lim > P.I_MAX_RESTORE_A:
+        if not (lim is not None and 0.0 < lim <= P.I_MAX_RESTORE_A):     # NaN fails too
             raise SystemExit(f"REFUSED: limit_i_max reads {lim}; power-cycle the actuator.")
-        for name in ('limit_position_min', 'limit_position_max'):
+        found['limit_i_max'] = lim
+        for name in ['mode'] + [n for n, _ in SETTINGS]:
             (v,), _ = getattr(bear, 'get_' + name)(i)[0]
-            if v is None:
-                raise SystemExit(f"REFUSED: could not read {name}.")
-            orig[name] = v
+            if v is None or v != v:                                    # None / NaN
+                raise SystemExit(f"REFUSED: could not read {name} ({v}).")
+            found[name] = v
         values, err = bulk(iface)
         pos, vel, iq, tw, tp, volts = values
         if max(tw, tp) >= P.PROBE_TEMP_MAX_C:
@@ -137,7 +201,7 @@ def main(argv=None):
         if not volts >= P.V_START_MIN:
             raise SystemExit(f"REFUSED: pack {volts:.2f} V < {P.V_START_MIN:g} V (charge it).")
         notes.append(f"start: act {math.degrees(pos):.2f} deg, {volts:.2f} V, "
-                     f"{max(tw, tp):.1f} C, limits {orig}")
+                     f"{max(tw, tp):.1f} C; found {found}")
         print("PROBE: hands off the vest arm.")
 
         # ---- stillness; the budget starts here ------------------------------------------
@@ -173,18 +237,29 @@ def main(argv=None):
                         f"{plan.total:.2f} s (loops stop at {P.PROBE_ABORT_S} s); the arm was not moved")
 
         # ---- 2. settings (each read back), Position Mode at the rest angle ---------------
+        old_sigint = install_sigint(sigint)        # before the first write: see SigInt
         armed = True
-        limits_written = True
-        for name, val in SETTINGS:
-            getattr(bear, 'set_' + name)((i, val))
-        for name, val in SETTINGS:
-            (rb,), _ = getattr(bear, 'get_' + name)(i)[0]
-            if rb is None or abs(rb - val) > RB_ATOL + RB_RTOL * abs(val):
-                raise Abort(f"read-back mismatch on {name}: set {val}, read {rb}")
-        iface.max_iq = P.PROBE_I_MAX_A
+        retried = []
+        for name, val in SETTINGS:              # each written and read back in turn
+            try:
+                if set_confirmed(bear, i, name, val) > 1:
+                    retried.append(name)
+            except RuntimeError as e:
+                raise Abort(f"setting not confirmed: {e}")
+            sigint.check()
+        try:
+            iface.set_current_limit(P.PROBE_I_MAX_A)   # firmware limit + software clamp together
+        except (RuntimeError, ValueError) as e:
+            raise Abort(f"limit_i_max not confirmed: {e}")
+        sigint.check()
+        if (getattr(iface, 'last_limit_attempts', 1) or 1) > 1:
+            retried.append('limit_i_max')
+        if retried:
+            notes.append(f"lost writes retried: {retried}")
         iface.enable_position_mode(math.radians(rest), settle_reads=3)   # setpoint settled, not passing through
         t_settled = time.monotonic()
         notes.append(f"setpoint settled {t_settled - t0:.2f} s after the stillness start")
+        sigint.check()                             # before any motion
         if t_settled - t0 + plan.total > P.PROBE_ABORT_S:
             raise Abort(f"not enough time left after the setpoint settled ({t_settled - t0:.2f} s used, "
                         f"the sweep needs {plan.total:.2f} s); the arm was held, not moved")
@@ -201,6 +276,7 @@ def main(argv=None):
         over = 0
         u_hist = []
         while True:
+            sigint.check()
             now = time.monotonic()
             if now - t0 > P.PROBE_ABORT_S:
                 raise Abort(f"10 s budget reached ({now - t0:.2f} s; loops stop at {P.PROBE_ABORT_S} s)")
@@ -263,59 +339,83 @@ def main(argv=None):
         t_done = None if t0 is None else time.monotonic() - t0
     finally:
         ok = True
-        if armed:
-            ok = iface.disable()
-            if ok and limits_written:
+        if armed:                                  # Ctrl-C here is only counted (SigInt never raises)
+            ok = False
+            for _attempt in range(3):
                 try:
-                    iface.set_current_limit(P.I_MAX_RESTORE_A)
-                    for name, v in orig.items():
-                        for _attempt in range(3):          # a lost write is retried (Nov 30)
-                            getattr(bear, 'set_' + name)((i, v))
-                            (rb,), _ = getattr(bear, 'get_' + name)(i)[0]
-                            if rb is not None and abs(rb - v) <= RB_ATOL + RB_RTOL * abs(v):
-                                break
-                        else:
-                            raise RuntimeError(f"{name} read back {rb}, wrote {v} (3 attempts)")
-                    notes.append(f"restored limit_i_max {P.I_MAX_RESTORE_A} and {orig}")
+                    ok = iface.disable()           # never raises Exception; Ctrl-C is ignored now,
+                    break                          # and a stray one (non-main thread) is retried
+                except KeyboardInterrupt:
+                    continue
+            if ok and t0 is not None:
+                t_disabled = time.monotonic() - t0     # measured, not inferred from the margin
+            if ok:
+                bad = []
+                try:
+                    lim = found.get('limit_i_max')
+                    if lim is not None:
+                        iface.set_current_limit(lim)
+                        if (getattr(iface, 'last_limit_attempts', 1) or 1) > 1:
+                            notes.append("restore: a lost limit_i_max write was retried")
                 except Exception as e:                    # noqa: BLE001
+                    bad.append(f"limit_i_max ({e!r})")
+                for name, _ in SETTINGS + [('mode', None)]:   # mode last
+                    if name not in found:
+                        continue
+                    try:
+                        if set_confirmed(bear, i, name, found[name]) > 1:
+                            notes.append(f"restore: a lost {name} write was retried")
+                    except Exception as e:                # noqa: BLE001
+                        bad.append(f"{name} ({e!r})")
+                if bad:
                     ok = False
-                    notes.append(f"RESTORE FAILED: {e!r}")
-                    print(f"WARNING: restore failed ({e!r}): power-cycle the actuator before "
+                    notes.append(f"RESTORE FAILED: {bad}")
+                    print(f"WARNING: restore failed for {bad}: power-cycle the actuator before "
                           f"wearing the vest.")
-            elif not ok:
+                else:
+                    notes.append("restored every changed setting and the mode to the values found")
+            else:
                 print("WARNING: disable NOT confirmed. Cut actuator power.")
                 notes.append("disable NOT confirmed")
-    if t_done is not None and t_done > P.PROBE_BUDGET_S:
-        result = {'level': 0, 'reason': f"over budget ({t_done:.2f} s)", 'late_result': result}
-    if not ok:
-        result = {'level': 0, 'reason': 'exit not clean (see notes)', 'result_was': result}
-    extra = {'wearer': a.wearer, 'note': a.note, 'seconds': None if t_done is None else round(t_done, 3),
-             'theta_p_act': P.PROBE_ACT_DEG, 'notes': notes, 'csv': os.path.basename(base) + '.csv'}
-    d = PR.write_probe_file(base + '.json', result, extra)
-    PR.write_probe_file(os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json"), result, extra)
-    with open(base + '.csv', 'w', newline='') as f:
-        w = csv.writer(f)
-        for n in notes:
-            f.write(f"# {n}\n")
-        f.write(f"# result {result}\n")
-        w.writerow(['t', 'phase', 'goal_act', 'act', 'iq', 'u', 'vel', 'volts', 'band_lo',
-                    'band_hi', 'err'])
-        w.writerows(rows)
-    uid, gid = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
-    if uid and gid:
-        for p in (base + '.json', base + '.csv',
-                  os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json")):
-            try:
-                os.chown(p, int(uid), int(gid))
-            except OSError:
-                pass
-    secs = '' if t_done is None else f" in {t_done:.2f} s"
-    if d['level']:
-        print(f"\nDONE: Level {d['level']}{secs}. Put the vest on.")
-    else:
-        print(f"\nNO LEVEL{secs}: {result.get('reason')}. The controller will run "
-              f"level-unknown (no model assist outside the read bands).")
-    print(f"Probe file: {base}.json (also probe_{a.wearer}_latest.json)")
+    try:
+        if t_done is not None and t_done > P.PROBE_BUDGET_S:
+            result = {'level': 0, 'reason': f"over budget ({t_done:.2f} s)", 'late_result': result}
+        elif t_disabled is not None and t_disabled > P.PROBE_BUDGET_S:
+            result = {'level': 0, 'reason': f"disabled only at {t_disabled:.2f} s (over budget)",
+                      'late_result': result}
+        if not ok:
+            result = {'level': 0, 'reason': 'exit not clean (see notes)', 'result_was': result}
+        extra = {'wearer': a.wearer, 'note': a.note, 'seconds': None if t_done is None else round(t_done, 3),
+                 'disabled_at_s': None if t_disabled is None else round(t_disabled, 3),
+                 'ctrl_c_seen': sigint.count, 'ctrl_c_ignored': sigint.count - sigint.acted,
+                 'theta_p_act': P.PROBE_ACT_DEG, 'notes': notes, 'csv': os.path.basename(base) + '.csv'}
+        d = PR.write_probe_file(base + '.json', result, extra)
+        PR.write_probe_file(os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json"), result, extra)
+        with open(base + '.csv', 'w', newline='') as f:
+            w = csv.writer(f)
+            for n in notes:
+                f.write(f"# {n}\n")
+            f.write(f"# result {result}\n")
+            w.writerow(['t', 'phase', 'goal_act', 'act', 'iq', 'u', 'vel', 'volts', 'band_lo',
+                        'band_hi', 'err'])
+            w.writerows(rows)
+        uid, gid = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
+        if uid and gid:
+            for p in (base + '.json', base + '.csv',
+                      os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json")):
+                try:
+                    os.chown(p, int(uid), int(gid))
+                except OSError:
+                    pass
+        secs = '' if t_done is None else f" in {t_done:.2f} s"
+        if d['level']:
+            print(f"\nDONE: Level {d['level']}{secs}. Put the vest on.")
+        else:
+            print(f"\nNO LEVEL{secs}: {result.get('reason')}. The controller will run "
+                  f"level-unknown (no model assist outside the read bands).")
+        print(f"Probe file: {base}.json (also probe_{a.wearer}_latest.json)")
+    finally:
+        restore_sigint(old_sigint)     # even if writing the probe file raises
     return 0 if d['level'] else 1
 
 

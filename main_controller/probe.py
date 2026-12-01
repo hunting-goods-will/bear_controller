@@ -27,6 +27,15 @@ def table_ok():
     return all(P._clean(L, P.Y)[0][0] <= lo and hi <= TABLE_TOP_VEST[L] + 2.5 for L in P.LEVELS)
 
 
+def ramp_ok():
+    """Both legs must be at constant speed across the whole read band: the down leg's start
+    ramp ends below the band's top for the LOWEST allowed rest, and the bottom ramp (around
+    theta_p) ends below the band's bottom (Claude Code review, Nov 30)."""
+    ramp_deg = 0.5 * math.degrees(P.PROBE_SPEED_RAD_S) * P.PROBE_RAMP_S
+    return (P.PROBE_READ_DEG[1] + ramp_deg < P.PROBE_ABOVE_DEG
+            and ramp_deg < P.PROBE_READ_DEG[0])
+
+
 class Plan:
     """Trapezoid-velocity legs: rest -> theta_p, dwell, theta_p -> rest."""
 

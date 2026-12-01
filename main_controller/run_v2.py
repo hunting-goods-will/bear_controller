@@ -269,11 +269,32 @@ class Run:
             raise SystemExit(f"REFUSED: torque_enable={te}, error byte "
                              f"{err if err is None else hex(err)}; need 0 and 0x80.")
         (lim,), _ = bear.get_limit_i_max(i)[0]
-        if lim is None or lim > P.I_MAX_RESTORE_A:
+        if not (lim is not None and 0.0 < lim <= P.I_MAX_RESTORE_A):     # NaN fails too
             raise SystemExit(f"REFUSED: limit_i_max reads {lim}; expected <= "
                              f"{P.I_MAX_RESTORE_A} A (power-cycle the actuator).")
+        self.lim_found = float(lim)               # restored after a confirmed disable
+        # Power-up configuration only (Claude Code review, Nov 30): Position-Mode settings left
+        # in RAM by a sweep or a probe (gains, velocity/acceleration and position limits) must
+        # never reach a run. A power cycle restores them from flash.
+        off, unread = [], []
+        for name, want in P.POWERUP_CONFIG.items():
+            (v,), _ = getattr(bear, 'get_' + name)(i)[0]
+            if v is None or v != v:
+                unread.append(name)
+            elif not P.close(v, want):
+                off.append(f"{name}={v} (power-up {want:g})")
+        if unread and not off:
+            raise SystemExit(f"REFUSED: could not read {', '.join(unread)} (a failed read: try "
+                             f"again; if it repeats, check the cable).")
+        if off:
+            raise SystemExit("REFUSED: the actuator is not in its power-up configuration: "
+                             + '; '.join(off + [f"{n} unreadable" for n in unread]) + ". Power-cycle the actuator (a sweep or an "
+                             "unfinished probe leaves these in RAM).")
+        if self.probe_level and a.level != f"L{self.probe_level}":
+            raise SystemExit(f"REFUSED: --level {a.level} but the probe found L{self.probe_level} "
+                             f"({self.probe_note}). Was the dial changed? Re-run the probe.")
         values, err = bear.bulk_read([i], self.iface.LOOP_READ_REGS_V)[0]
-        if err is None or any(v is None for v in values):
+        if err is None or any(v is None or v != v for v in values):      # NaN = unreadable
             raise SystemExit("REFUSED: could not read state.")
         pos, vel, iq, tw, tp, volts = values
         act = math.degrees(pos)
@@ -341,10 +362,12 @@ class Run:
         if te != 0 or err != 0x80:
             raise SystemExit(f"REFUSED after GO: torque_enable={te}, error byte "
                              f"{err if err is None else hex(err)}.")
-        values, err = bear.bulk_read([i], self.iface.LOOP_READ_REGS)[0]
-        if err is None or any(v is None for v in values):
+        values, err = bear.bulk_read([i], self.iface.LOOP_READ_REGS_V)[0]
+        if err is None or any(v is None or v != v for v in values):      # NaN = unreadable
             raise SystemExit("REFUSED after GO: could not read state.")
-        pos, _, _, tw, tp = values
+        pos, _, _, tw, tp, volts = values
+        if not volts >= P.V_START_MIN:
+            raise SystemExit(f"REFUSED after GO: pack {volts:.2f} V < {P.V_START_MIN:g} V.")
         act = math.degrees(pos)
         if max(tw, tp) >= TEMP_WARN:
             raise SystemExit(f"REFUSED after GO: temperature {max(tw, tp):.1f} C.")
@@ -355,7 +378,8 @@ class Run:
         elif act + PHI_DEG > WORN_START_MAX_VEST_DEG:
             raise SystemExit(f"REFUSED after GO: arm at vest {act + PHI_DEG:.1f} deg; start "
                              f"with the arm down.")
-        self.header.append(f"recheck after GO: act {act:.2f} deg, max temp {max(tw, tp):.1f} C")
+        self.header.append(f"recheck after GO: act {act:.2f} deg, max temp {max(tw, tp):.1f} C, "
+                           f"pack {volts:.2f} V")
 
     def bench_plan(self, start):
         """[(phase, target_act_deg, duration, fn(tau)->rad)] ; 'ctrl' = controller holds."""
@@ -486,6 +510,7 @@ class Run:
             v_f += (state['voltage'] - v_f) * min(1.0, max(loop_dt, 1e-4) / P.V_FILTER_S)
             if not v_warned and v_f < P.V_WARN:
                 v_warned = True
+                self.pack_low = True                # the live readout shows PACK LOW from here
                 self.events.append((round(t_now - t_en, 4), 'voltage_warn', {'v': round(v_f, 2)}))
             # ---- sensing: position-derived velocity and acceleration ------------------
             h = max(loop_dt, 1e-4)
@@ -568,8 +593,9 @@ class Run:
                 k = clog[self.fields.index('creep_cycle')]
                 if k == k:
                     cyc = f' creep {int(k)}/6' if k <= 6 else ' creep done'
+            pack = '  PACK LOW' if getattr(self, 'pack_low', False) else ''
             line = (f'\r vest {vest:6.1f} deg{tgt}  {cstate:<6}{cyc:<11}  torque {u:4.2f} N m'
-                    f'  readings {self.n_acc}/{self.n_read} ok   ')
+                    f'  readings {self.n_acc}/{self.n_read} ok{pack}   ')
             os.write(self.disp_fd, line.encode())
         except Exception:                       # noqa: BLE001  (the readout must never end a run)
             pass
@@ -663,7 +689,7 @@ def shutdown(run):
             err_last = None
             for tries in range(1, RESET_TRIES + 1):
                 try:
-                    rb = iface.set_current_limit(P.I_MAX_RESTORE_A)
+                    rb = iface.set_current_limit(getattr(run, 'lim_found', P.I_MAX_RESTORE_A))
                     run.limit_restored = True
                     run.footer.append(f"limit_i_max restored to {rb} A (attempts={tries})")
                     break
