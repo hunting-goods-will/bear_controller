@@ -1,0 +1,323 @@
+"""run_probe.py -- the pre-donning probe (STAGE2_SPECS v1.0 1c, amended Nov 29: Position Mode).
+
+Run it with the vest OFF (cuff empty), right after power-on. It finds the spring level in
+under 10 s and writes it to logs/phase2/v2/probe_<wearer>_<YYYYmmdd_HHMMSS>.json (and
+probe_<wearer>_latest.json); run_v2.py --probe-file <that file> then uses the level.
+
+    cd ~/projects/bear_controller
+    sudo chrt -f 80 taskset -c 3 venv/bin/python3 -m main_controller.run_probe --wearer sam
+
+WHAT IT DOES (STAGE2 1c; numbers in v2_params PROBE_*):
+  1. Reads only: disabled, no error, temperature < 50 C, pack >= 21.6 V, the probe angle
+     inside the tables. Then waits for the arm to be still (span < 0.1 deg over 0.5 s); the
+     10 s budget starts here. The arm must rest in the top region (act >= theta_p + 6):
+     a vest arm resting there means the cuff is empty.
+  2. Writes the table sweeps' Position-Mode settings (gains, limit_i_max 10 A, velocity 1,
+     acc 5, position limits theta_p - 10 .. 125 deg), each read back. Enables Position Mode
+     at the rest angle (bear_interface.enable_position_mode).
+  3. A short sweep: down to theta_p at 0.15 rad/s, a 0.3 s dwell, back up to the rest angle.
+     Each 4 ms: goal write, one bulk read (position, velocity, iq, temperatures, voltage).
+  4. Disables (confirmed), then restores limit_i_max 5.5 A and the position limits it found
+     (the new bracket's bottom stop is below 5 deg: a limit left at 5 deg would latch Joint
+     Limit as soon as the wearer lowers the arm).
+  5. Reading = the sweep-table method on the read band; level = the one table within
+     0.5 N m. Prints DONE (level) or NO LEVEL (why) and the time used.
+
+WHY POSITION MODE (amendment to 1c's Mode 0 PI, Nov 29): the probe then IS a table sweep
+(same firmware loop, gains, limits, speed method), so its reading needs no new controller.
+The 10 ms watchdog only acts in Mode 0; here a hung Pi leaves the EMPTY arm held at its
+last goal by the firmware, at <= 10 A. The e-stop works in every mode.
+
+ABORTS -> disable at once (the spring returns the empty arm to the top, as when you let go
+of it), NO LEVEL, the reason in the file: error byte or e-stop bit; a failed read; |iq| >=
+9.8 A once or >= 9.5 A x3; tracking error > 2 deg; position-derived speed > 0.3 rad/s; the
+20 ms mean torque outside the band (an arm or a hand: probe.band); temperature >= 50 C;
+a loop gap > 10 ms; the 10 s budget; Ctrl-C.
+
+A STEADY moderate pull or push on the arm during the read band looks like another spring
+(the same limit as C2) and can't be told apart; STAGE2 S-a covers a probe one level too weak.
+"""
+import sys
+
+if sys.version_info < (3, 6):
+    raise SystemExit("python 3.6+")
+
+import argparse
+import csv
+import math
+import os
+import time
+
+from main_controller.bear_interface import BearInterface
+from main_controller.config import LOG_DIR, SAFETY_CHECKS_CONFIRMED
+from main_controller.controller import KT, PHI_DEG
+from main_controller import v2_params as P
+from main_controller import probe as PR
+
+LOG_SUBDIR = os.path.join(LOG_DIR, 'phase2', 'v2')
+LOOP_S = 0.004                       # 250 Hz: one goal write + one bulk read per cycle
+MIN_SLEEP_S = 0.0005
+LOOP_GAP_TRIP_S = 0.010
+IQ_ABORT_A, IQ_ABORT_N = P.PROBE_I_MAX_A - 0.5, 3
+IQ_TRIP_A = P.PROBE_I_MAX_A - 0.2
+BAND_MEAN_N = 5                      # 20 ms mean of the torque for the band check
+LIMIT_POS_MIN_DEG = P.PROBE_ACT_DEG - 10.0
+LIMIT_POS_MAX_DEG = 125.0
+READ_REGS = BearInterface.LOOP_READ_REGS_V      # pos, vel, iq, temp_w, temp_p, voltage
+# The table sweeps' Position-Mode settings (observer_excitation.py, Oct-Nov)
+SETTINGS = [
+    ('p_gain_iq', 0.02), ('i_gain_iq', 0.02), ('d_gain_iq', 0.0),
+    ('p_gain_id', 0.02), ('i_gain_id', 0.02), ('d_gain_id', 0.0),
+    ('p_gain_velocity', 4.5), ('i_gain_velocity', 0.001), ('d_gain_velocity', 0.0),
+    ('p_gain_position', 5.0), ('i_gain_position', 0.0), ('d_gain_position', 0.2),
+    ('limit_i_max', P.PROBE_I_MAX_A), ('limit_velocity_max', 1.0), ('limit_acc_max', 5.0),
+    ('limit_position_min', math.radians(LIMIT_POS_MIN_DEG)),
+    ('limit_position_max', math.radians(LIMIT_POS_MAX_DEG)),
+]
+RB_RTOL, RB_ATOL = 1e-4, 1e-6
+
+
+class Abort(Exception):
+    pass
+
+
+def parse(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--wearer', required=True, help='letters, digits, _ (names the probe file)')
+    ap.add_argument('--note', default='')
+    a = ap.parse_args(argv)
+    if not a.wearer.replace('_', '').isalnum():
+        ap.error("--wearer: letters, digits, _ only")
+    return a
+
+
+def bulk(iface):
+    values, err = iface.bear.bulk_read([iface.id], READ_REGS)[0]
+    if err is None or any(v is None for v in values):
+        raise Abort("read failed")
+    return values, err
+
+
+def main(argv=None):
+    a = parse(argv)
+    if SAFETY_CHECKS_CONFIRMED is not True:
+        raise SystemExit("REFUSED: SAFETY_CHECKS_CONFIRMED is not True in config.py")
+    if not PR.table_ok():
+        raise SystemExit(f"REFUSED: theta_p act {P.PROBE_ACT_DEG:g} deg's read band is outside "
+                         f"the tables in v2_params.")
+    os.makedirs(LOG_SUBDIR, exist_ok=True)
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    base = os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_{stamp}")
+    iface = BearInterface()
+    bear, i = iface.bear, iface.id
+    rows, notes = [], []
+    result = {'level': 0, 'reason': 'not started'}
+    t0 = None
+    armed = limits_written = False
+    orig = {}
+    t_done = None
+    try:
+        # ---- 1. reads only --------------------------------------------------------------
+        (te,), err = bear.get_torque_enable(i)[0]
+        if te != 0 or err != 0x80:
+            raise SystemExit(f"REFUSED: torque_enable={te}, error byte "
+                             f"{err if err is None else hex(err)}; need 0 and 0x80.")
+        (lim,), _ = bear.get_limit_i_max(i)[0]
+        if lim is None or lim > P.I_MAX_RESTORE_A:
+            raise SystemExit(f"REFUSED: limit_i_max reads {lim}; power-cycle the actuator.")
+        for name in ('limit_position_min', 'limit_position_max'):
+            (v,), _ = getattr(bear, 'get_' + name)(i)[0]
+            if v is None:
+                raise SystemExit(f"REFUSED: could not read {name}.")
+            orig[name] = v
+        values, err = bulk(iface)
+        pos, vel, iq, tw, tp, volts = values
+        if max(tw, tp) >= P.PROBE_TEMP_MAX_C:
+            raise SystemExit(f"REFUSED: temperature {max(tw, tp):.1f} C >= {P.PROBE_TEMP_MAX_C:g} C.")
+        if not volts >= P.V_START_MIN:
+            raise SystemExit(f"REFUSED: pack {volts:.2f} V < {P.V_START_MIN:g} V (charge it).")
+        notes.append(f"start: act {math.degrees(pos):.2f} deg, {volts:.2f} V, "
+                     f"{max(tw, tp):.1f} C, limits {orig}")
+        print("PROBE: hands off the vest arm.")
+
+        # ---- stillness; the budget starts here ------------------------------------------
+        t0 = time.monotonic()
+        win = []
+        while True:
+            now = time.monotonic()
+            if now - t0 > P.PROBE_ABORT_S:
+                raise Abort("the arm never came to rest (budget)")
+            values, err = bulk(iface)
+            if err != 0x80:
+                raise Abort(f"error byte {hex(err)}")
+            win.append((now, math.degrees(values[0])))
+            while win and now - win[0][0] > P.PROBE_STILL_S:
+                win.pop(0)
+            if now - t0 >= P.PROBE_STILL_S and win:
+                angles = [x for _, x in win]
+                if max(angles) - min(angles) < P.PROBE_STILL_SPAN_DEG:
+                    break
+            time.sleep(LOOP_S)
+        rest = sum(angles) / len(angles)
+        why = PR.Plan.refuse(rest)
+        if why:
+            raise Abort(why)
+        plan = PR.Plan(rest)
+        notes.append(f"rest act {rest:.2f} deg; plan {plan.total:.2f} s of motion; "
+                     f"stillness took {time.monotonic() - t0:.2f} s")
+        # A8: never start a probe that cannot finish inside the budget. Checked before any
+        # write, and again once the setpoint has settled, so a late start ends with the arm
+        # never moved instead of a cut-off sweep.
+        if time.monotonic() - t0 + plan.total > P.PROBE_ABORT_S:
+            raise Abort(f"not enough time left: {time.monotonic() - t0:.2f} s used, the sweep needs "
+                        f"{plan.total:.2f} s (loops stop at {P.PROBE_ABORT_S} s); the arm was not moved")
+
+        # ---- 2. settings (each read back), Position Mode at the rest angle ---------------
+        armed = True
+        limits_written = True
+        for name, val in SETTINGS:
+            getattr(bear, 'set_' + name)((i, val))
+        for name, val in SETTINGS:
+            (rb,), _ = getattr(bear, 'get_' + name)(i)[0]
+            if rb is None or abs(rb - val) > RB_ATOL + RB_RTOL * abs(val):
+                raise Abort(f"read-back mismatch on {name}: set {val}, read {rb}")
+        iface.max_iq = P.PROBE_I_MAX_A
+        iface.enable_position_mode(math.radians(rest), settle_reads=3)   # setpoint settled, not passing through
+        t_settled = time.monotonic()
+        notes.append(f"setpoint settled {t_settled - t0:.2f} s after the stillness start")
+        if t_settled - t0 + plan.total > P.PROBE_ABORT_S:
+            raise Abort(f"not enough time left after the setpoint settled ({t_settled - t0:.2f} s used, "
+                        f"the sweep needs {plan.total:.2f} s); the arm was held, not moved")
+
+        # ---- 3. the sweep -----------------------------------------------------------------
+        reading = PR.Reading()
+        tm0 = time.monotonic()
+        nxt = tm0
+        t_prev = tm0
+        # pos_prev starts at the FIRST loop reading, not at the stillness angle: at L1 the free
+        # arm can creep ~1 deg during the setpoint settle, and seeding the speed filter with
+        # the old angle read as a +1.3 rad/s jump (Nov 30 S-c, case 871).
+        pos_prev, v_f = None, 0.0
+        over = 0
+        u_hist = []
+        while True:
+            now = time.monotonic()
+            if now - t0 > P.PROBE_ABORT_S:
+                raise Abort(f"10 s budget reached ({now - t0:.2f} s; loops stop at {P.PROBE_ABORT_S} s)")
+            g, ph = plan.goal(now - tm0)
+            bear.set_goal_position((i, math.radians(g)))
+            values, err = bulk(iface)
+            t_now = time.monotonic()
+            gap = t_now - t_prev
+            t_prev = t_now
+            pos, vel_reg, iq, tw, tp, volts = values
+            act = math.degrees(pos)
+            h = max(gap, 1e-4)
+            if pos_prev is not None:
+                v_f += ((pos - pos_prev) / h - v_f) * h / (P.VEL_FILTER_S + h)
+            pos_prev = pos
+            u = KT * iq
+            u_hist = (u_hist + [u])[-BAND_MEAN_N:]
+            lo, hi = PR.band(act)
+            rows.append([round(t_now - t0, 4), ph, round(g, 3), round(act, 3), round(iq, 4),
+                         round(u, 4), round(v_f, 4), round(volts, 3), round(lo, 3),
+                         round(hi, 3), err])
+            if err & iface.WATCHDOG_BIT:
+                raise Abort(f"e-stop / watchdog bit (error {hex(err)})")
+            if err != 0x80:
+                raise Abort(f"error byte {hex(err)}")
+            if gap > LOOP_GAP_TRIP_S:
+                raise Abort(f"loop gap {gap * 1000:.1f} ms")
+            if abs(iq) >= IQ_TRIP_A:
+                raise Abort(f"|iq| {abs(iq):.2f} A >= {IQ_TRIP_A:g} A")
+            over = over + 1 if abs(iq) >= IQ_ABORT_A else 0
+            if over >= IQ_ABORT_N:
+                raise Abort(f"|iq| >= {IQ_ABORT_A:g} A x{IQ_ABORT_N}")
+            if abs(g - act) > P.PROBE_TRACK_DEG:
+                raise Abort(f"tracking error {g - act:+.2f} deg at act {act:.1f}")
+            if abs(v_f) > P.PROBE_SPEED_TRIP_RAD_S:
+                raise Abort(f"speed {v_f:+.2f} rad/s")
+            um = sum(u_hist) / len(u_hist)
+            if len(u_hist) == BAND_MEAN_N and not lo <= um <= hi:
+                raise Abort(f"torque {um:+.2f} N m outside [{lo:.2f}, {hi:+.2f}] at act {act:.1f} "
+                            f"(an arm or a hand on the vest arm?)")
+            if max(tw, tp) >= P.PROBE_TEMP_MAX_C:
+                raise Abort(f"temperature {max(tw, tp):.1f} C")
+            reading.add(ph, act, u)
+            if ph == 'done':
+                break
+            nxt += LOOP_S
+            time.sleep(max(MIN_SLEEP_S, nxt - time.monotonic()))
+        result = reading.result()
+        t_done = time.monotonic() - t0
+    except Abort as e:
+        result = {'level': 0, 'reason': f"ABORT: {e}"}
+        t_done = None if t0 is None else time.monotonic() - t0
+    except KeyboardInterrupt:
+        result = {'level': 0, 'reason': 'ABORT: Ctrl-C'}
+        t_done = None if t0 is None else time.monotonic() - t0
+    except SystemExit:
+        raise                                   # refusals before any write: no probe file
+    except Exception as e:                      # noqa: BLE001  anything else: NO LEVEL, logged
+        result = {'level': 0, 'reason': f"ABORT: unexpected {e!r}"}
+        t_done = None if t0 is None else time.monotonic() - t0
+    finally:
+        ok = True
+        if armed:
+            ok = iface.disable()
+            if ok and limits_written:
+                try:
+                    iface.set_current_limit(P.I_MAX_RESTORE_A)
+                    for name, v in orig.items():
+                        for _attempt in range(3):          # a lost write is retried (Nov 30)
+                            getattr(bear, 'set_' + name)((i, v))
+                            (rb,), _ = getattr(bear, 'get_' + name)(i)[0]
+                            if rb is not None and abs(rb - v) <= RB_ATOL + RB_RTOL * abs(v):
+                                break
+                        else:
+                            raise RuntimeError(f"{name} read back {rb}, wrote {v} (3 attempts)")
+                    notes.append(f"restored limit_i_max {P.I_MAX_RESTORE_A} and {orig}")
+                except Exception as e:                    # noqa: BLE001
+                    ok = False
+                    notes.append(f"RESTORE FAILED: {e!r}")
+                    print(f"WARNING: restore failed ({e!r}): power-cycle the actuator before "
+                          f"wearing the vest.")
+            elif not ok:
+                print("WARNING: disable NOT confirmed. Cut actuator power.")
+                notes.append("disable NOT confirmed")
+    if t_done is not None and t_done > P.PROBE_BUDGET_S:
+        result = {'level': 0, 'reason': f"over budget ({t_done:.2f} s)", 'late_result': result}
+    if not ok:
+        result = {'level': 0, 'reason': 'exit not clean (see notes)', 'result_was': result}
+    extra = {'wearer': a.wearer, 'note': a.note, 'seconds': None if t_done is None else round(t_done, 3),
+             'theta_p_act': P.PROBE_ACT_DEG, 'notes': notes, 'csv': os.path.basename(base) + '.csv'}
+    d = PR.write_probe_file(base + '.json', result, extra)
+    PR.write_probe_file(os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json"), result, extra)
+    with open(base + '.csv', 'w', newline='') as f:
+        w = csv.writer(f)
+        for n in notes:
+            f.write(f"# {n}\n")
+        f.write(f"# result {result}\n")
+        w.writerow(['t', 'phase', 'goal_act', 'act', 'iq', 'u', 'vel', 'volts', 'band_lo',
+                    'band_hi', 'err'])
+        w.writerows(rows)
+    uid, gid = os.environ.get('SUDO_UID'), os.environ.get('SUDO_GID')
+    if uid and gid:
+        for p in (base + '.json', base + '.csv',
+                  os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json")):
+            try:
+                os.chown(p, int(uid), int(gid))
+            except OSError:
+                pass
+    secs = '' if t_done is None else f" in {t_done:.2f} s"
+    if d['level']:
+        print(f"\nDONE: Level {d['level']}{secs}. Put the vest on.")
+    else:
+        print(f"\nNO LEVEL{secs}: {result.get('reason')}. The controller will run "
+              f"level-unknown (no model assist outside the read bands).")
+    print(f"Probe file: {base}.json (also probe_{a.wearer}_latest.json)")
+    return 0 if d['level'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

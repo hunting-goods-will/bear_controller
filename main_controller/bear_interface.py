@@ -77,8 +77,15 @@ class BearInterface:
               f"confirmed on read {reads}, {ms:.1f} ms).")
         return wd_us
     
-    def enable_position_mode(self, initial_position):
+    def enable_position_mode(self, initial_position, settle_reads=1):
         """Switch on Position Mode (2) safely, holding initial_position.
+
+        settle_reads: how many consecutive goal read-backs, 20 ms apart, must
+        equal the goal before enabling. 1 (default) = the reviewed behaviour
+        the sweep script uses. run_probe passes 3: a profiled setpoint that is
+        still MOVING can pass through the goal on a single read (Nov 30 probe
+        fake: enabled mid-glide, the setpoint overshot ~3.6 deg and dragged the
+        arm up); two reads 20 ms apart cannot both match while it moves.
 
         Same style as enable(): every write is confirmed by a read-back before
         the next write, so no two writes go back-to-back.
@@ -115,10 +122,16 @@ class BearInterface:
         # setpoint, so poll until it equals the goal, up to GOAL_SETTLE_S.
         self.bear.set_goal_position((self.id, initial_position))
         t0 = time.monotonic()
+        matched = 0
         while True:
             (goal,), _ = self.bear.get_goal_position(self.id)[0]
             if goal is not None and abs(goal - initial_position) <= 1e-4:
-                break
+                matched += 1
+                if matched >= settle_reads:
+                    break
+                time.sleep(0.020)
+            else:
+                matched = 0
             if time.monotonic() - t0 > self.GOAL_SETTLE_S:
                 raise RuntimeError(f"enable refused: goal_position reads {goal}, "
                                    f"wrote {initial_position:.5f} rad, not settled "
@@ -219,10 +232,13 @@ class BearInterface:
     LOOP_READ_REGS = ['present_position', 'present_velocity',
                       'present_iq', 'winding_temperature',
                       'powerstage_temperature']
+    # Nov 29 (STAGE2_SPECS 2.3): run_v2 and run_probe also read the pack voltage in the SAME
+    # packet (exchange(..., with_voltage=True)); every other caller is unchanged.
+    LOOP_READ_REGS_V = LOOP_READ_REGS + ['input_voltage']
     WATCHDOG_BIT = 0x08   # bit 3, "Watchdog Timeout & ESTOP" (SDK Table 3)
     ERROR_BITS = 0x7C     # bits 2-6 are errors; bits 0-1 are only warnings
 
-    def exchange(self, iq_command):
+    def exchange(self, iq_command, with_voltage=False):
         """One loop's bus traffic in ONE packet: send goal_iq, read state back.
 
         Returns (state, err). On a failed exchange (all retries used, ~6 ms)
@@ -234,14 +250,17 @@ class BearInterface:
         """
         lim = getattr(self, 'max_iq', MAX_IQ)
         iq = max(-lim, min(lim, iq_command))
+        regs = self.LOOP_READ_REGS_V if with_voltage else self.LOOP_READ_REGS
         values, err = self.bear.bulk_read_write(
-            [self.id], self.LOOP_READ_REGS, ['goal_iq'], [[iq]])[0]
+            [self.id], regs, ['goal_iq'], [[iq]])[0]
         if err is None or any(v is None for v in values):
             return None, None
-        pos, vel, iq_meas, temp_w, temp_p = values
-        return {'position': pos, 'velocity': vel, 'iq': iq_meas,
-                'temp': temp_w, 'temp_powerstage': temp_p,
-                'iq_sent': iq}, err
+        pos, vel, iq_meas, temp_w, temp_p = values[:5]
+        out = {'position': pos, 'velocity': vel, 'iq': iq_meas,
+               'temp': temp_w, 'temp_powerstage': temp_p, 'iq_sent': iq}
+        if with_voltage:
+            out['voltage'] = values[5]
+        return out, err
 
     def watchdog_tripped(self, err):
         """True if the error byte has the watchdog bit set."""
@@ -288,6 +307,22 @@ class BearInterface:
             return 0.0
         return iq_command * (1.0 - (eff - TEMP_WARN) / (TEMP_MAX - TEMP_WARN))
 
+    def set_min_voltage(self, volts):
+        """Firmware under-voltage fault threshold (min_voltage) for THIS power session only:
+        never saved (a power cycle restores flash, 6 V). Only while disabled. Confirmed by
+        read-back; raises RuntimeError if it doesn't match (Nov 29, STAGE2_SPECS 2.3)."""
+        volts = float(volts)
+        if not 6.0 <= volts <= 25.2:                   # NaN fails too
+            raise ValueError(f"min_voltage {volts} V outside 6-25.2 V")
+        (te,), err = self.bear.get_torque_enable(self.id)[0]
+        if te != 0:
+            raise RuntimeError(f"min_voltage not changed: torque_enable reads {te}, need 0")
+        self.bear.set_min_voltage((self.id, volts))
+        (rb,), _ = self.bear.get_min_voltage(self.id)[0]
+        if rb is None or abs(rb - volts) > 1e-3:
+            raise RuntimeError(f"min_voltage read back {rb}, wrote {volts} V")
+        return rb
+
     def set_current_limit(self, amps):
         """Set the firmware current limit (limit_i_max) for THIS RUN only, and
         make the software clamp follow it. Never saved to flash (a power cycle
@@ -297,7 +332,8 @@ class BearInterface:
         1.2.0 §2.2.2), so the software clamp must never exceed the limit in
         force. Call it again with MAX_IQ after a confirmed disable to restore.
         Raises ValueError (out of range) or RuntimeError (not disabled, or the
-        read-back disagrees; the clamp is then left at the LOWER of the two).
+        read-back still disagrees after 3 attempts; the clamp is then left at the
+        LOWER of the two).
         """
         amps = float(amps)
         if not 0.0 < amps <= IQ_CEILING:          # NaN fails too
@@ -305,8 +341,14 @@ class BearInterface:
         (te,), err = self.bear.get_torque_enable(self.id)[0]
         if te != 0:
             raise RuntimeError(f"current limit not changed: torque_enable reads {te}, need 0")
-        self.bear.set_limit_i_max((self.id, amps))
-        (rb,), _ = self.bear.get_limit_i_max(self.id)[0]
+        # Up to 3 write + read-back attempts: a single register write is sometimes lost on
+        # this bus (Oct 13 torque_enable; Nov 30 01:13 sweep: the 5.5 A restore read back 10.0).
+        # Disabled, and each attempt is confirmed, so a retry cannot do harm.
+        for _attempt in range(3):
+            self.bear.set_limit_i_max((self.id, amps))
+            (rb,), _ = self.bear.get_limit_i_max(self.id)[0]
+            if rb is not None and abs(rb - amps) <= 1e-3:
+                break
         if rb is None or abs(rb - amps) > 1e-3:
             # The firmware's real limit is the read-back: never let the clamp sit above it
             cands = [getattr(self, 'max_iq', MAX_IQ), amps]

@@ -90,6 +90,7 @@ from main_controller.config import (LOG_DIR, TEMP_WARN, TEMP_MAX, WATCHDOG_TIMEO
 from main_controller.controller import KT, PHI_DEG
 from main_controller import v2_params as P
 from main_controller.v2_control import Controller
+from main_controller.probe import load_probe_file
 
 LOG_SUBDIR = os.path.join(LOG_DIR, 'phase2', 'v2')
 WORN_START_MAX_VEST_DEG = 120.0
@@ -107,7 +108,8 @@ DISPLAY_PATH = '/dev/tty'                     # live readout (Nov 14): its own o
 DISPLAY_EVERY = 100                           # cycles: 5 Hz
 
 COLUMNS = ['t', 'loop_dt', 'act_deg', 'vest_deg', 'vel_reg', 'vel', 'acc', 'iq', 'iq_sent',
-           'u_req', 'u_out', 'derate', 'temp_w', 'temp_p', 'err', 'state', 'bench_phase']
+           'u_req', 'u_out', 'derate', 'temp_w', 'temp_p', 'err', 'state', 'bench_phase',
+           'voltage']                                # Nov 29: pack voltage, same packet
 BENCH_PHASES = ('-', 'ramp', 'settle', 'ctrl', 'fade')
 
 
@@ -169,6 +171,8 @@ def parse_args(argv):
     ap.add_argument('--payload-kg', type=float, default=0.0, help='bench: header only')
     ap.add_argument('--payload-r-m', type=float, default=0.0)
     ap.add_argument('--payload-angle-deg', type=float, default=0.0)
+    ap.add_argument('--probe-file', default='',
+                    help='the pre-donning probe result (run_probe.py); none = level unknown')
     a = ap.parse_args(argv)
     if a.cap_a not in P.CAP_CHOICES_A:
         ap.error(f"--cap-a must be one of {P.CAP_CHOICES_A}")
@@ -232,7 +236,10 @@ class Run:
                 print(f"WARNING: {self.learner_path} unreadable ({e!r}); starting fresh")
         self.resume_note = ('fresh' if resume is None else
                             f"resumed from {os.path.basename(self.learner_path)}") + bad
-        self.ctrl = Controller(cap_a=a.cap_a, alpha=a.alpha, resume=resume)
+        self.probe_level, self.probe_note = load_probe_file(a.probe_file)
+        print(f"Probe: {self.probe_note}")
+        self.ctrl = Controller(cap_a=a.cap_a, alpha=a.alpha, resume=resume,
+                               level=self.probe_level)
         self.fields = tuple(getattr(self.ctrl, 'LOG_FIELDS', ()))
         cap_s = BENCH_RUN_CAP_S if a.bench else a.run_s
         self.buf = np.full((int((cap_s + 5.0) / P.PERIOD_S) + 2000,
@@ -265,11 +272,14 @@ class Run:
         if lim is None or lim > P.I_MAX_RESTORE_A:
             raise SystemExit(f"REFUSED: limit_i_max reads {lim}; expected <= "
                              f"{P.I_MAX_RESTORE_A} A (power-cycle the actuator).")
-        values, err = bear.bulk_read([i], self.iface.LOOP_READ_REGS)[0]
+        values, err = bear.bulk_read([i], self.iface.LOOP_READ_REGS_V)[0]
         if err is None or any(v is None for v in values):
             raise SystemExit("REFUSED: could not read state.")
-        pos, vel, iq, tw, tp = values
+        pos, vel, iq, tw, tp, volts = values
         act = math.degrees(pos)
+        if not volts >= P.V_START_MIN:
+            raise SystemExit(f"REFUSED: pack {volts:.2f} V < {P.V_START_MIN:g} V (charge it).")
+        self.v_start = volts
         if max(tw, tp) >= TEMP_WARN:
             raise SystemExit(f"REFUSED: temperature {max(tw, tp):.1f} C >= {TEMP_WARN} C.")
         if a.bench:
@@ -307,6 +317,9 @@ class Run:
             f"sched {os.sched_getscheduler(0)}",
             f"log_fields {','.join(self.fields)}",
             f"learner {self.resume_note}",
+            f"probe {self.probe_note}; level used={self.probe_level}",
+            f"pack {volts:.2f} V at start; warn {P.V_WARN:g}, end {P.V_END:g} (filtered "
+            f"{P.V_FILTER_S:g} s); min_voltage {P.V_MIN_FIRMWARE:g} V this run",
         ]
         if a.bench:
             self.header.append(f"bench angles={a.angles} hold_s={a.bench_hold_s:g} payload_kg="
@@ -364,9 +377,10 @@ class Run:
         wd = iface.configure_watchdog(WATCHDOG_TIMEOUT_MS)
         self.limit_written = True
         rb = iface.set_current_limit(a.i_limit)
+        vmin = iface.set_min_voltage(P.V_MIN_FIRMWARE)
         iface.enable()
-        self.header.append(f"watchdog {wd} us; limit_i_max {rb} A; enabled")
-        state, err = iface.exchange(0.0)
+        self.header.append(f"watchdog {wd} us; limit_i_max {rb} A; min_voltage {vmin} V; enabled")
+        state, err = iface.exchange(0.0, with_voltage=True)
         if state is None:
             raise Trip("first exchange failed")
         if iface.watchdog_tripped(err) or iface.has_error(err):
@@ -384,6 +398,8 @@ class Run:
         cstate = P.IDLE
         fading = False
         fade_reason = None
+        v_f = state['voltage']             # filtered pack voltage
+        v_warned = False
         # bench driver state
         seg_i, seg_t0 = 0, t_en
         integ = 0.0
@@ -395,6 +411,8 @@ class Run:
             derate = iface.thermal_scale(1.0, state)
             act_deg = math.degrees(state['position'])
             # ---- requested torque ----------------------------------------------------
+            if not fading and v_f < P.V_END:
+                fading, fade_reason = True, f"pack {v_f:.2f} V < {P.V_END:g} V"
             if not fading and not a.bench and t >= a.run_s:
                 fading, fade_reason = True, f"run cap {a.run_s:g} s"
             if not fading and a.bench:
@@ -456,7 +474,7 @@ class Run:
             u_out = iq_cmd * KT
             # ---- bus ---------------------------------------------------------------------
             try:
-                new, err = iface.exchange(iq_cmd)
+                new, err = iface.exchange(iq_cmd, with_voltage=True)
             except READ_EXC as ex:
                 raise Trip(f"exchange raised {ex!r}")
             t_now = time.monotonic()
@@ -465,6 +483,10 @@ class Run:
             if new is None:
                 raise Trip("exchange failed (all retries used)")
             state = new
+            v_f += (state['voltage'] - v_f) * min(1.0, max(loop_dt, 1e-4) / P.V_FILTER_S)
+            if not v_warned and v_f < P.V_WARN:
+                v_warned = True
+                self.events.append((round(t_now - t_en, 4), 'voltage_warn', {'v': round(v_f, 2)}))
             # ---- sensing: position-derived velocity and acceleration ------------------
             h = max(loop_dt, 1e-4)
             v_raw = (state['position'] - pos_prev) / h
@@ -477,7 +499,7 @@ class Run:
                    math.degrees(state['position']) + PHI_DEG, state['velocity'], vel, acc,
                    state['iq'], state['iq_sent'], u_req, u_out, derate, state['temp'],
                    state['temp_powerstage'], err, P.STATE_CODE.get(cstate_eff, -1),
-                   BENCH_PHASES.index(bphase)]
+                   BENCH_PHASES.index(bphase), state['voltage']]
             if self.fields:
                 row += list(clog) if (not fading and bphase in ('-', 'ctrl')) \
                     else [np.nan] * len(self.fields)

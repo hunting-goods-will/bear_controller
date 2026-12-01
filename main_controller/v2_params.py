@@ -1,4 +1,4 @@
-"""Controller v2 parameters: V2_ARCHITECTURE v1.5 in code (Nov 14, 2026).
+"""Controller v2 parameters: V2_ARCHITECTURE v1.5 as amended by STAGE2_SPECS v1.0 (Nov 29, 2026).
 
 One place for every number the v2 run loop (run_v2.py) and the v2 controller
 (v2_control.py) use. Pure data and small pure functions: no bus, no I/O.
@@ -11,64 +11,89 @@ import math
 
 import numpy as np
 
-from main_controller.controller import KT, PHI_DEG, RIG_MGL
+from main_controller.controller import KT, PHI_DEG
 
-RIG = RIG_MGL                     # 1.1012 N m: rig gravity at horizontal
-
-# ---- Spring tables S_L(vest), N m, Low zone, healthy unit (V2 §2) -------------------
-VEST_GRID = np.arange(105.0, 171.0, 5.0)        # 105 ... 170
-SPRING = {
-    1: np.array([2.775, 2.716, 2.663, 2.574, 2.478, 2.302, 2.143, 1.990, 1.862, 1.687,
-                 1.514, 1.375, 1.236, 1.097]),
-    2: np.array([5.394, 5.153, 5.031, 4.930, 4.761, 4.495, 4.316, 3.994, 3.765, 3.510,
-                 3.274, 3.139, 3.004, 2.862]),
-    3: np.array([8.52, 8.17, 7.83, 7.485, 7.141, 6.786, 6.458, 6.126, 5.832, 5.509,
-                 5.229, 5.071, 4.916, 4.754]),
+# ---- Tables (STAGE2_SPECS v1.0; Project doc TABLES_NOV29) -----------------------------
+# y_L(vest) = spring - rig gravity, f_L(vest) = sliding friction, N m, Low zone, healthy unit
+# on the Nov 29 bracket (cable fixed), provisional homing (top stop 116.5 act).
+# [verified, sweep_tables method, raw-data 1843f40]: L1 bare 231437+231516; L2 bare
+# 231706+231733 at 135-170, below that the L2 plate sweep 232040 + the plate fit
+# 1.994 sin(vest - 42.8); L3 = the plate sweeps 232242+232316 + the same plate fit.
+# The controller works in G-space (G = u + y), so RIG, the arm value and sin(vest) are gone
+# (STAGE2_SPECS section 0): a +-3 deg frame error does not enter any control term.
+# Above 170: the Nov 30 probe-range bare sweeps (0.15 rad/s, 2-deg bins, the mean of every
+# complete sweep per level: L1 002352+002407; L2 002236+002250+011050+011118; L3 000914+000939
+# +011319+011350; PROBE_RANGE_RESULTS_NOV30). Used by the probe; the hold window ends at 170.
+VEST_GRID = np.concatenate([np.arange(105.0, 171.0, 5.0), [172.0, 174.0, 176.0, 178.0]])
+NAN_ = float('nan')
+Y = {
+    1: np.array([1.735, 1.650, 1.620, 1.551, 1.461, 1.367, 1.277, 1.219, 1.126, 1.049,
+                 1.013, 0.975, 0.937, 0.928, 0.954, 0.938, 0.975, 0.948]),
+    2: np.array([4.155, 3.971, 3.900, 3.812, 3.663, 3.479, 3.465, 3.185, 2.994, 2.835,
+                 2.742, 2.671, 2.587, 2.534, 2.533, 2.483, 2.506, 2.360]),
+    3: np.array([NAN_, NAN_, NAN_, NAN_, 6.161, 5.780, 5.496, 5.261, 4.992, 4.754,
+                 4.619, 4.531, 4.422, 4.341, 4.231, 4.093, 3.845, 3.323]),
 }
-# ---- Sliding friction f_L(vest), N m, from the healthy-unit sweeps at 0.1 rad/s -----
-# [verified, sweep_tables method on raw-data, Nov 11]: L1 observer_sweep_bare_20261108_162028
-# (110-160; held flat outside); L2 bare 20261108_181155 + 20261110_191001 (140-165),
-# L2 plate 20261108_195616 below 140; L3 plate 20261108_201818 + 20261110_201024
-# (125-165; held flat outside). 170 = the 165 value.
 FRICTION = {
-    1: np.array([0.92, 0.92, 0.92, 0.92, 0.94, 0.92, 0.92, 0.91, 0.90, 0.90, 0.92, 0.92,
-                 0.92, 0.92]),
-    2: np.array([1.31, 1.31, 1.35, 1.36, 1.35, 1.31, 1.29, 1.25, 1.20, 1.17, 1.18, 1.17,
-                 1.16, 1.16]),
-    3: np.array([1.34, 1.34, 1.34, 1.34, 1.34, 1.33, 1.29, 1.28, 1.22, 1.19, 1.20, 1.19,
-                 1.20, 1.20]),
+    1: np.array([0.864, 0.934, 0.960, 0.984, 0.983, 0.982, 0.979, 0.970, 0.953, 0.937,
+                 0.935, 0.924, 0.942, 0.940, 0.834, 0.855, 0.837, 0.840]),
+    2: np.array([1.158, 1.337, 1.356, 1.367, 1.335, 1.319, 1.098, 1.239, 1.209, 1.167,
+                 1.158, 1.129, 1.112, 1.085, 1.055, 1.050, 1.038, 0.943]),
+    3: np.array([NAN_, NAN_, NAN_, NAN_, 1.188, 1.445, 1.404, 1.397, 1.374, 1.333,
+                 1.336, 1.322, 1.300, 1.295, 1.227, 1.171, 0.923, 0.868]),
 }
-# Before the level is known the creep and the reading checks use the MEAN of the three
-# tables [proposal, Nov 11; review #11]. The friction help in LIFT uses the identified
-# level's table, or the LOWEST of the three while unidentified (under-assist side).
-FRICTION_REF = (FRICTION[1] + FRICTION[2] + FRICTION[3]) / 3.0
 LEVELS = (1, 2, 3)
+# Lowest measured vest angle per level. Below it the table is held flat (np.interp clamps)
+# and the model term of the lift law is tapered to zero over G_LOW_SPAN_DEG (as V2 v1.5's
+# g_low did below 105): a held-flat y under-states a spring that grows downward.
+Y_VALID_LO = {1: 105.0, 2: 105.0, 3: 125.0}
 
 
-def spring(level, vest_deg):
-    """S_L at a vest angle (np.interp: held flat outside 105-170)."""
-    return np.interp(vest_deg, VEST_GRID, SPRING[level])
+def tables_hash():
+    """12-hex fingerprint of the y and f tables: a probe file built on other tables is refused."""
+    import hashlib
+    h = hashlib.sha256()
+    for tab in (Y, FRICTION):
+        for L in LEVELS:
+            h.update(np.round(np.nan_to_num(tab[L], nan=-999.0), 4).tobytes())
+    h.update(VEST_GRID.tobytes())
+    return h.hexdigest()[:12]
+
+
+# ---- Pack voltage (STAGE2_SPECS 2.3; CNHL 6S, Nov 22 battery note) ------------------------
+V_START_MIN = 21.6                 # refuse to start below this (at rest)
+V_WARN = 21.6                      # filtered voltage: log a warning once
+V_END = 21.0                       # filtered voltage: fade and end the run
+V_FILTER_S = 2.0                   # low-pass on the in-loop reading (it sags under load)
+V_MIN_FIRMWARE = 19.2              # min_voltage written per run (3.2 V/cell), never saved
+PROBE_FILE_MAX_AGE_S = 12 * 3600.0
+
+
+def _clean(level, tab):
+    m = ~np.isnan(tab[level])
+    return VEST_GRID[m], tab[level][m]
+
+
+def y_table(level, vest_deg):
+    """y_L at a vest angle (held flat outside the measured range)."""
+    g, v = _clean(level, Y)
+    return float(np.interp(vest_deg, g, v))
+
+
+def _f(level, vest_deg):
+    g, v = _clean(level, FRICTION)
+    return float(np.interp(vest_deg, g, v))
 
 
 def friction(level, vest_deg):
-    """f_L at a vest angle; level None or 0 -> FRICTION_REF."""
-    tab = FRICTION[level] if level in LEVELS else FRICTION_REF
-    return np.interp(vest_deg, VEST_GRID, tab)
+    """f_L at a vest angle; level None or 0 -> the mean of the three (creep, checks)."""
+    if level in LEVELS:
+        return _f(level, vest_deg)
+    return sum(_f(L, vest_deg) for L in LEVELS) / len(LEVELS)
 
 
 def friction_min(vest_deg):
-    return min(float(np.interp(vest_deg, VEST_GRID, FRICTION[L])) for L in LEVELS)
-
-
-def residual_model(A, level, vest_deg):
-    """R(theta) = (A + RIG) sin(vest) - S_L(vest), N m (V2 §2)."""
-    return (A + RIG) * math.sin(math.radians(vest_deg)) - float(spring(level, vest_deg))
-
-
-def arm_value(u, level, vest_deg):
-    """A_k^c = (u + S_c - RIG sin) / sin  (V2 §6.2)."""
-    s = math.sin(math.radians(vest_deg))
-    return (u + float(spring(level, vest_deg)) - RIG * s) / s
+    return min(_f(L, vest_deg) for L in LEVELS)
 
 
 # ---- Current numbers (V2 §7). The cap is per run: 5.5 (first worn runs) or 8.0 A. -----
@@ -118,38 +143,35 @@ UNLOAD_LIFT_BLOCK_S = 1.0
 KP, KI, KD = 40.0, 60.0, 1.5
 INTEG_SAT_BELOW_DEG = 1.0          # the integral's input saturates this far below the setpoint
                                    # (V2 v1.4; v1.3 froze it beyond 0.3 deg: no pick-up)
-HOLD_CEILING_MARGIN_NM = 1.0       # after identification: R_hat + f + 1.0
+HOLD_CEILING_MARGIN_NM = 1.0       # once the hold's band has a value: band value + f + 1.0
 CREEP_HZ = 0.25
 CREEP_DEG_PER_NM = 1.0             # amplitude = 1.0 deg x f_ref / 1 N m (as --creep-scale-f 1)
 CREEP_DEG_RANGE = (0.5, 2.0)
 CREEP_FF_GAIN = 0.7                # x f_ref [proposal, Nov 11; bench 0.8 x the true f]
-CREEP_CYCLES_DISCARD, CREEP_CYCLES_READ = 3, 3   # read = cycles 4-6 (~24 s)
-CREEP_EASE_CYCLES = 2.0            # amplitude and feedforward ease in over cycles 1-2 (v1.4; was
-                                   # cycle 1): leaves the first seconds quiet for the load pick-up
+CREEP_CYCLES_DISCARD, CREEP_CYCLES_READ = 1, 2   # read = cycles 2-3 (~12 s; STAGE2 1a; was 4-6)
+CREEP_EASE_CYCLES = 1.0            # amplitude and feedforward ease in over cycle 1 (STAGE2 1a;
+                                   # v1.4 used cycles 1-2), so cycles 2-3 run at full amplitude
 
 # ---- Reading checks (V2 §6.1) ---------------------------------------------------------
-WINDOW_VEST_DEG = (150.0, 170.0)
+WINDOW_VEST_DEG = (130.0, 170.0)  # STAGE2 1a (was 150-170)
 TRAVEL_MIN_DEG, TRAVEL_ASYM_MAX_DEG = 0.5, 0.5
 SPLIT_BAND = (0.25, 1.4)           # x f_ref
-CYCLE_AGREE_NM = 0.1
+CYCLE_AGREE_NM = 0.2                # STAGE2 1a (was 0.1): a rising pair reads low (safe side)
 HEADROOM_NM = 0.15
 
-# ---- Learner (V2 §6.3-6.5) ------------------------------------------------------------
-WIN = 6
-BIN_DEG = 4.0
-SEP_DEG = 10.0
-TOL_NM = 1.5
-DROP_NM = 2.0
-OFFSET_NM = 0.4                    # arm units, envelope term
-FAST_MARGIN_READING_NM = 0.40      # reading units, single-reading term (C1: 0.25; 0.40 since
-                                   # Nov 14: upward bench bias +0.16, Project doc BENCH_D)
-A_CAP_NM = 28.0
-A_LOW_NM = 6.0                     # unidentified: A_low on the L3 table
+# ---- Learner v2: residual envelope (STAGE2_SPECS v1.0 1a) ------------------------------
+STORE_N = 8                        # accepted readings kept (newest last)
+BIN_DEG = 4.0                      # envelope bands, from WINDOW_VEST_DEG[0]
+LOAD_DROP_NM = 0.5                 # a reading this far below its band's value clears every band
+MARGIN_NM = 0.40                   # reading units, applied to every value used (upward bench bias
+                                   # +0.16 plus drift; BENCH_D, V2 v1.5)
 
 # ---- Assist (V2 §7) -------------------------------------------------------------------
-ALPHA_STEPS = (0.0, 0.10, 0.20, 0.35, 0.50)    # 0 = hold-only session (no LIFT torque)
+ALPHA_STEPS = (0.0, 0.10, 0.20, 0.35)    # 0 = hold-only session (no LIFT torque). 0.50 removed
+                                         # Nov 30: S-a FAILS at 0.5 (L3, tool set down between holds,
+                                         # 0.023 > 0.01); passes at 0.35. Re-add only after a fix passes S-a.
 KF = 0.75
-G_LOW_VEST_DEG = (95.0, 105.0)     # model term tapered 0 -> 1
+G_LOW_SPAN_DEG = 10.0              # model term tapered 0 -> 1 over the 10 deg below Y_VALID_LO
 BLEND_HI_RAD_S = 0.45              # w(theta_dot): 0 at LATCH_OFF, 1 at this (Phase 1 V_HI)
 
 # ---- Trips (V2 §8; every trip -> FAULT: zero, confirmed disable, run ends) -------------
@@ -157,3 +179,31 @@ TRIP_SPEED_UP_RAD_S = 1.0          # every state except LIFT, command > 0
 TRIP_ACC_UP_RAD_S2, TRIP_ACC_COUNT = 120.0, 3   # LIFT, SETTLE, LOWER, command > 0
 TRIP_LOOP_DT_S = 0.010
 RUN_CAP_WORN_S = 60.0
+
+# ---- Pre-donning probe (STAGE2_SPECS v1.0 1c, as amended Nov 29: Position Mode) ----------
+# The probe is a short sweep, run with the cuff EMPTY, in the same Position Mode, gains and
+# limits as observer_excitation.py's table sweeps, so its reading is the table method itself.
+PROBE_ACT_DEG = 98.0               # theta_p, act (vest 170); read band vest 171.5-175.5.
+                                   # PROBE_RANGE_RESULTS_NOV30 v1.1 (A10, Sam's OK pending): min
+                                   # gap 1.56 N m, and the band stays below L3's drop above vest
+                                   # 176, so a +-2 deg frame shift moves L3's reading <= 0.24.
+PROBE_SPEED_RAD_S = 0.15
+PROBE_RAMP_S = 0.2                 # soft start / stop of each leg
+PROBE_DWELL_S = 0.3
+PROBE_STILL_S, PROBE_STILL_SPAN_DEG = 0.5, 0.1
+PROBE_ABOVE_DEG = 6.0              # the rest angle must be >= theta_p + this
+PROBE_REST_MAX_DEG = 118.0         # ... and below MAX_ANGLE (homing sanity)
+PROBE_BUDGET_S = 10.0              # stillness check start -> DONE / NO LEVEL (Sam, Nov 29)
+PROBE_ABORT_S = 9.9                # the loops abort here, so the disable is done inside 10.0 s
+                                   # (Nov 30 S-c: aborts at > 10.0 logged 10.000-10.003 s)
+PROBE_READ_DEG = (1.5, 5.5)        # read band: this far ABOVE theta_p, constant-speed parts
+PROBE_TOL_NM = 0.5                 # |y_probe - y_L| to accept level L
+PROBE_BAND_DOWN_NM = 0.8           # torque band: u >= -(y_L3 + f_L3 + this)
+PROBE_BAND_UP_NM = 0.3             #              u <= -(y_L1 - f_L1 - this) inside the tables
+PROBE_BAND_UP_ABOVE_TABLES_NM = 1.0   # above the tables' top: u <= +this (y unknown there)
+PROBE_TRACK_DEG = 4.0               # goal - position. Position Mode lags ~1.4 deg at 0.10 rad/s
+                                   # (STATE 2.5), so ~2.1 at 0.15: 1c's 2 deg was for a Mode 0 PI
+PROBE_SPEED_TRIP_RAD_S = 0.30
+PROBE_I_MAX_A = 10.0               # aborts 9.5 A x3, trip 9.8 A (observer_excitation's rule)
+PROBE_TEMP_MAX_C = 50.0
+PROBE_MIN_SAMPLES = 40             # per leg in the read band (~0.27 s at 0.15 rad/s, 500 Hz)

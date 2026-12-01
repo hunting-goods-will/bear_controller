@@ -1,4 +1,12 @@
-"""Controller v2 control logic (V2_ARCHITECTURE v1.5 §4-§7). PURE: no bus, no I/O, no clock.
+"""Controller v2 control logic (V2_ARCHITECTURE v1.5 §4-§7, amended by STAGE2_SPECS v1.0).
+PURE: no bus, no I/O, no clock.
+
+STAGE2 (Nov 29, Opus; Fable no longer available, Claude Code reviews): the learner is the
+residual envelope (1a) and the lift law works in G-space with the PROBE's level (1b). No level
+identification from holds, no arm value A, no RIG or sin(vest) in any control term. Readings
+take cycles 2-3 (~12 s). Interface changes: Controller(..., level=0) takes the probe's level
+(0 = unknown); LOG_FIELDS and the learner events changed (see below); learner files are v2.
+The rest of this contract (states, hold law, creep, UNLOAD, checks 1-6) is unchanged.
 
 INTERFACE CONTRACT (fixed by run_v2.py; written Nov 11 by Opus, implemented by Fable; V2 v1.5)
 --------------------------------------------------------------------------------------------
@@ -6,21 +14,21 @@ run_v2.py owns: the bus, sensing (position-derived velocity/acceleration), every
 trip, the shaping chain (rate limit on the final output, taper, thermal derate, command
 cap), FAULT (= the run ends), logging. This module owns everything else: the state
 machine (IDLE, LIFT, SETTLE, HOLD, LOWER; never FAULT), the hold law with anchor, creep
-and UNLOAD, the reading and its six checks, the learner (window, envelope, level
-identification, load-change reset, used A with the C1 margin) and the assist law.
+and UNLOAD, the reading and its six checks, the learner (residual envelope, load-change
+clear, margin) and the assist law.
 
     Controller(cap_a: float, alpha: float, resume: dict | None = None)
         cap_a: the run's command cap (5.5 or 8.0 A); alpha in v2_params.ALPHA_STEPS.
         resume: what learner_state() returned at the end of an earlier run today (same
-        wearer), or None. Only the learner carries over (window, level, A_id, latest
-        reading); the state machine always starts in IDLE. Must tolerate a malformed or
+        wearer), or None. Only the learner's readings carry over (v2 format; the level comes
+        from the probe each run); the state machine always starts in IDLE. Must tolerate a malformed or
         empty dict by starting fresh (never raise).
         alpha == 0 is the hold-only session: LIFT requests zero torque (no k_f help either);
         the learner still runs and reports events (shadow mode).
 
     LOG_FIELDS: tuple of str   # names of the floats in Out.log, fixed for the run; must
-                               # include 'level' (0 = unidentified), 'A_id', 'A_used',
-                               # 'anchor_deg', 'sp_deg', 'integ' (the tests read them)
+                               # include 'level' (probe level, 0 = unknown), 'n_read',
+                               # 'band_u', 'anchor_deg', 'sp_deg', 'integ', 'R_hat'
 
     step(m: dict) -> Out       # called once per 2 ms cycle (worn, and bench 'ctrl' phases)
         m['t']        s since enable (monotonic)          m['dt']      s, this cycle (2-10 ms)
@@ -42,14 +50,14 @@ identification, load-change reset, used A with the C1 margin) and the assist law
         events  list of tuples (kind: str, data: dict) for this cycle, e.g.
                 ('transition', {'from':..,'to':..,'why':..}),
                 ('reading', {'vest_deg':.., 'u':.., 'accepted':bool, 'failed':[check numbers]}),
-                ('identified', {'level':.., 'A_id':..}), ('reset', {...}), ('unload', {...})
+                ('load_change', {...}), ('resume', {...}), ('unload', {...})
 
     learner_state() -> dict             # JSON-serialisable; run_v2 saves it after every run
 
     bench_begin_hold(m: dict) -> None   # bench only: enter HOLD now, anchor = m['vest_deg'],
                                         # bumpless from m['u_prev'] (no up-stroke on the bench)
     bench_end_hold() -> None            # bench only: leave HOLD -> IDLE, discard a reading
-                                        # in progress; the learner keeps its window
+                                        # in progress; the learner keeps its readings
 
 Rules the run loop relies on: step() never raises on finite inputs; never returns a
 negative or non-finite tau; never returns a state outside the five above; does not
@@ -89,129 +97,150 @@ def _num(x):
 # Learner (V2 §6.2-6.5). Same logic as sim/nov8/learner_final.py + the C1 margin.
 # =============================================================================================
 class Learner:
-    def __init__(self, resume=None):
-        self.window = []          # [(vest_deg, u)] accepted readings, newest last, <= WIN
-        self.level = 0            # 0 = unidentified
-        self.A_id = None
-        self.last = None          # (vest_deg, u) of the latest accepted reading
+    """Residual envelope (STAGE2_SPECS v1.0 1a/1b). No level identification, no arm value.
+
+    readings: accepted (vest_deg, u), newest last, <= STORE_N.
+    level:    the PROBE's level (0 = unknown). It never comes from holds.
+    """
+
+    def __init__(self, resume=None, level=0):
+        self.readings = []
+        self.level = int(level) if level in P.LEVELS else 0
         self.resumed = False
         if resume is not None:
             self.resumed = self._load(resume)
 
     # -- persistence ---------------------------------------------------------------------
     def state(self):
-        return {'version': 1,
-                'window': [[float(t), float(u)] for t, u in self.window],
-                'level': int(self.level),
-                'A_id': None if self.A_id is None else float(self.A_id),
-                'last': None if self.last is None else [float(self.last[0]), float(self.last[1])]}
-
-    @staticmethod
-    def _pair(x):
-        if not (isinstance(x, (list, tuple)) and len(x) == 2 and _num(x[0]) and _num(x[1])):
-            return None
-        lo, hi = P.WINDOW_VEST_DEG
-        if not lo <= x[0] <= hi:
-            return None
-        return (float(x[0]), float(x[1]))
+        return {'version': 2, 'readings': [[float(t), float(u)] for t, u in self.readings]}
 
     def _load(self, d):
-        """True if d was a valid learner state; anything else leaves the learner fresh."""
+        """True if d was a valid v2 learner state; anything else (v1 included) starts fresh."""
         try:
-            if not isinstance(d, dict) or d.get('version') != 1:
+            if not isinstance(d, dict) or d.get('version') != 2:
                 return False
-            win = d.get('window')
-            if not isinstance(win, list) or len(win) > P.WIN:
+            r = d.get('readings')
+            if not isinstance(r, list) or len(r) > P.STORE_N:
                 return False
-            pairs = [self._pair(x) for x in win]
-            if any(p is None for p in pairs):
-                return False
-            level, A_id, last = d.get('level'), d.get('A_id'), d.get('last')
-            if isinstance(level, bool) or level not in (0,) + tuple(P.LEVELS):
-                return False
-            if level == 0:
-                if A_id is not None:
+            lo, hi = P.WINDOW_VEST_DEG
+            out = []
+            for x in r:
+                if not (isinstance(x, (list, tuple)) and len(x) == 2 and _num(x[0]) and _num(x[1])):
                     return False
-                last_p = None if last is None else self._pair(last)
-                if last is not None and last_p is None:
+                if not lo <= x[0] <= hi or abs(x[1]) > 50.0:
                     return False
-            else:
-                last_p = self._pair(last)
-                if not (_num(A_id) and 0.0 < A_id <= 2.0 * P.A_CAP_NM) or last_p is None:
-                    return False
-            self.window, self.level = pairs, int(level)
-            self.A_id = None if level == 0 else float(A_id)
-            self.last = last_p
+                out.append((float(x[0]), float(x[1])))
+            self.readings = out
             return True
         except Exception:                                    # noqa: BLE001
-            self.window, self.level, self.A_id, self.last = [], 0, None, None
+            self.readings = []
             return False
+
+    @staticmethod
+    def _band(vest_deg):
+        return int((vest_deg - P.WINDOW_VEST_DEG[0]) // P.BIN_DEG)
 
     # -- the update: one accepted reading ----------------------------------------------------
     def add(self, vest_deg, u):
         """Returns a list of events."""
         ev = []
-        self.window.append((float(vest_deg), float(u)))
-        self.window = self.window[-P.WIN:]
-        self.last = (float(vest_deg), float(u))
-        # load-change reset: the two newest agree and both sit > DROP below A_id
-        if self.level and len(self.window) >= 2:
-            a = [P.arm_value(uu, self.level, th) for th, uu in self.window[-2:]]
-            if abs(a[0] - a[1]) <= P.TOL_NM and all(x < self.A_id - P.DROP_NM for x in a):
-                ev.append(('reset', {'level_was': self.level, 'A_id_was': round(self.A_id, 3),
-                                     'A_new': [round(x, 3) for x in a]}))
-                self.window = self.window[-2:]
-                self.level, self.A_id = 0, None
-        # relaxed envelope: per BIN_DEG band keep the highest reading
-        bins = {}
-        lo = P.WINDOW_VEST_DEG[0]
-        for th, uu in self.window:
-            b = int((th - lo) // P.BIN_DEG)
-            if b not in bins or uu > bins[b][1]:
-                bins[b] = (th, uu)
-        env = [bins[b] for b in sorted(bins)]
-        # weakest level first: a top pair
-        for c in P.LEVELS:
-            Ac = [P.arm_value(uu, c, th) for th, uu in env]
-            top = max(Ac)
-            best = None
-            for i in range(len(env)):
-                for j in range(i + 1, len(env)):
-                    if abs(env[i][0] - env[j][0]) >= P.SEP_DEG and abs(Ac[i] - Ac[j]) <= P.TOL_NM:
-                        low = min(Ac[i], Ac[j])
-                        if low >= top - P.TOL_NM and (best is None or low > best):
-                            best = low
-            if best is not None:
-                if c != self.level or self.A_id is None or abs(best - self.A_id) > 1e-9:
-                    ev.append(('identified', {'level': c, 'A_id': round(best, 3),
-                                              'level_was': self.level}))
-                self.level, self.A_id = c, best
-                break
+        b = self._band(vest_deg)
+        # Load change (STAGE2 1a, amendment A4): the new reading sits more than LOAD_DROP_NM
+        # below what the stored readings predict at its angle (its band's value, or the
+        # envelope's prediction there), so a tool was set down: clear every band.
+        pred = [x for x in (self.band_value(b), self._predict(vest_deg)) if x is not None]
+        if pred and u < max(pred) - P.LOAD_DROP_NM:
+            ev.append(('load_change', {'band': b, 'vest_deg': round(vest_deg, 2), 'u': round(u, 3),
+                                       'predicted': round(max(pred), 3),
+                                       'cleared': len(self.readings)}))
+            self.readings = []
+        self.readings.append((float(vest_deg), float(u)))
+        self.readings = self.readings[-P.STORE_N:]
         return ev
 
-    # -- what the assist and the hold ceiling use --------------------------------------------
-    def A_used(self):
-        """Identified: min(A_id - OFFSET, A_last from (u - margin)) on that level, capped.
-        Unidentified with a reading (L1 fallback, Nov 14, Project doc L1_FALLBACK): A from the
-        latest reading minus the margin, on the L1 table -- a lower bound on R at vest
-        105-150 for any in-scope level. No reading: None."""
-        if self.last is None:
-            return None
-        if not self.level or self.A_id is None:
-            return min(P.arm_value(self.last[1] - P.FAST_MARGIN_READING_NM, P.LEVELS[0],
-                                   self.last[0]), P.A_CAP_NM)
-        a_last = P.arm_value(self.last[1] - P.FAST_MARGIN_READING_NM, self.level, self.last[0])
-        return min(self.A_id - P.OFFSET_NM, a_last, P.A_CAP_NM)
+    def observe_upper(self, vest_deg, u_upper, why):
+        """Evidence that the residual at vest_deg is at most u_upper (a hold that did not slide
+        down; an UNLOAD). If the stored readings predict more than u_upper + LOAD_DROP_NM
+        there, the load has dropped (tool set down): clear every band (amendment A6)."""
+        pred = [x for x in (self.band_value(self._band(vest_deg)), self._predict(vest_deg))
+                if x is not None]
+        # An UNLOAD always clears: the arm rose because the load fell (a tool put down, a press
+        # let go), wherever the hold was. A hold that could not slide down clears only if the
+        # stored readings predict clearly more there.
+        if self.readings and (why == 'unload'
+                              or (pred and max(pred) > u_upper + P.LOAD_DROP_NM)):
+            n = len(self.readings)
+            self.readings = []
+            return [('load_change', {'why': why, 'vest_deg': round(vest_deg, 2),
+                                     'u_upper': round(u_upper, 3),
+                                     'predicted': round(max(pred), 3) if pred else None,
+                                     'cleared': n})]
+        return []
 
-    def model_level(self):
-        """The table R_hat uses: the identified level, else L1 if there is a reading."""
-        return self.level if self.level else P.LEVELS[0]
+    def band_value(self, b):
+        """Highest stored reading in band b (no margin), or None."""
+        vals = [u for t, u in self.readings if self._band(t) == b]
+        return max(vals) if vals else None
+
+    def envelope(self):
+        """[(vest_deg, u)] the highest reading per band, sorted by angle (no margin)."""
+        best = {}
+        for t, u in self.readings:
+            b = self._band(t)
+            if b not in best or u > best[b][1]:
+                best[b] = (t, u)
+        return [best[b] for b in sorted(best)]
+
+    # -- what the assist and the hold ceiling use --------------------------------------------
+    def _predict(self, vest_deg):
+        """The stored readings' value at an angle, NO margin, or None where they say nothing
+        (level unknown and outside the read range, or no readings)."""
+        r = self._estimate(vest_deg, 0.0)
+        return r
 
     def R_hat(self, vest_deg):
-        a = self.A_used()
-        if a is None:
-            return P.residual_model(P.A_LOW_NM, P.LEVELS[-1], vest_deg)
-        return P.residual_model(a, self.model_level(), vest_deg)
+        r = self._estimate(vest_deg, P.MARGIN_NM)
+        return 0.0 if r is None else max(0.0, r)
+
+    def _estimate(self, vest_deg, margin):
+        """The residual estimate for the lift law, N m, >= 0 (before alpha and g_low).
+
+        Points: the envelope minus MARGIN_NM (reading units).
+        Level known (probe): in G-space G = u + y_L. Linear between points; below the lowest
+        point G is held (R = G_low - y_L(vest)); nothing above the highest point (amendment
+        A5: near the top a rigid arm's residual falls ~0.45 N m per degree, so holding it even
+        2 degrees higher over-states it; S-a, Nov 29).
+        Level unknown: u-space, linear between points, only inside the read range; 0 outside.
+        """
+        env = [(t, u - margin) for t, u in self.envelope()]
+        if not env:
+            return None
+        th = [t for t, _ in env]
+        L = self.level
+        if vest_deg > th[-1]:
+            return None
+        if L:
+            G = [u + P.y_table(L, t) for t, u in env]
+            if vest_deg <= th[0]:
+                r = G[0] - P.y_table(L, vest_deg)
+            else:
+                r = _interp(vest_deg, th, G) - P.y_table(L, vest_deg)
+        else:
+            if vest_deg < th[0]:
+                return None
+            r = _interp(vest_deg, th, [u for _, u in env])
+        return r if math.isfinite(r) else None
+
+
+def _interp(x, xs, ys):
+    """Linear interpolation on sorted xs (one point: its value)."""
+    if len(xs) == 1 or x <= xs[0]:
+        return ys[0]
+    for i in range(1, len(xs)):
+        if x <= xs[i]:
+            w = (x - xs[i - 1]) / (xs[i] - xs[i - 1]) if xs[i] > xs[i - 1] else 1.0
+            return ys[i - 1] + w * (ys[i] - ys[i - 1])
+    return ys[-1]
 
 
 # =============================================================================================
@@ -228,18 +257,19 @@ class _Cycle:
 
 
 class Controller:
-    LOG_FIELDS = ('level', 'A_id', 'A_used', 'anchor_deg', 'sp_deg', 'integ', 'e_deg',
+    LOG_FIELDS = ('level', 'n_read', 'band_u', 'anchor_deg', 'sp_deg', 'integ', 'e_deg',
                   'ceiling', 'creep_cycle', 'R_hat')
 
-    def __init__(self, cap_a, alpha, resume=None):
+    def __init__(self, cap_a, alpha, resume=None, level=0):
+        """level: the pre-donning probe's level (1-3), or 0 = unknown (no probe file)."""
         self.cap_a = float(cap_a)
         self.alpha = float(alpha)
-        self.learner = Learner(resume)
+        self.learner = Learner(resume, level)
         self._pending = []
         if resume is not None:
             self._pending.append(('resume', {'ok': self.learner.resumed,
                                              'level': self.learner.level,
-                                             'n_window': len(self.learner.window)}))
+                                             'n_read': len(self.learner.readings)}))
         self.state = P.IDLE
         self.t_state = 0.0
         # latch
@@ -296,17 +326,16 @@ class Controller:
     def _ceiling(self, m):
         """(request limit, delivered limit), N m (V2 §5 / §6.1 check 5; Nov 14 fix W2).
 
-        The REQUEST is limited to cap x KT, and after identification to R_hat + f + 1.0.
+        The REQUEST is limited to cap x KT, and once the hold's band has a stored reading
+        to that reading + f + 1.0 (STAGE2 1a; bounds a press wind-up).
         No taper and no thermal derate here: run_v2 applies both to the output ONCE
         (before Nov 14 both were applied twice inside the taper band: 1.30 vs 1.92 N m).
         The DELIVERED limit is what run_v2 can put out at this angle and temperature:
         taper(now) x derate x the request limit. Check 5 is judged against it."""
         req = self.cap_a * KT
-        if self.learner.level:
-            idc = (self.learner.R_hat(self.anchor)
-                   + float(P.friction(self.learner.level, self.anchor))
-                   + P.HOLD_CEILING_MARGIN_NM)
-            req = min(req, idc)
+        bv = self.learner.band_value(self.learner._band(self.anchor))
+        if bv is not None:
+            req = min(req, bv + self.f_ref + P.HOLD_CEILING_MARGIN_NM)
         req = max(0.0, req)
         return req, req * P.taper_up(m['act_deg']) * m['derate']
 
@@ -353,6 +382,8 @@ class Controller:
                 ev.append(('unload', {'why': why, 'vest_deg': round(vest, 2),
                                       'anchor_deg': round(self.anchor, 2),
                                       'u_prev': round(m['u_prev'], 3)}))
+                # the arm rose: the load is now below what the hold was giving (A6)
+                ev.extend(self.learner.observe_upper(self.anchor, max(0.0, m['u_prev']), 'unload'))
                 self._go(P.IDLE, 'UNLOAD: ' + why, ev, m)
                 self.block_until = t + P.UNLOAD_LIFT_BLOCK_S
         elif s == P.LIFT:
@@ -399,9 +430,8 @@ class Controller:
         if not math.isfinite(tau) or tau < 0.0:
             tau = 0.0
         L = self.learner
-        a_used = L.A_used()
-        log = (float(L.level), NAN if L.A_id is None else L.A_id,
-               NAN if a_used is None else a_used,
+        bv = None if self.anchor is None else L.band_value(L._band(self.anchor))
+        log = (float(L.level), float(len(L.readings)), NAN if bv is None else bv,
                NAN if self.anchor is None else self.anchor, self.sp, self.integ, self.e_deg,
                self.ceiling, self.cyc, L.R_hat(vest))
         return Out(tau, s, log, ev)
@@ -412,8 +442,8 @@ class Controller:
             return 0.0
         vest, L = m['vest_deg'], self.learner
         w = blend(m['vel'], P.LATCH_OFF_RAD_S, P.BLEND_HI_RAD_S)
-        lo, hi = P.G_LOW_VEST_DEG
-        g_low = min(1.0, max(0.0, (vest - lo) / (hi - lo)))
+        hi = P.Y_VALID_LO[L.level] if L.level else min(P.Y_VALID_LO.values())
+        g_low = min(1.0, max(0.0, (vest - (hi - P.G_LOW_SPAN_DEG)) / P.G_LOW_SPAN_DEG))
         f = float(P.friction(L.level, vest)) if L.level else P.friction_min(vest)
         return w * (self.alpha * max(0.0, L.R_hat(vest)) * g_low + P.KF * f)
 
@@ -513,3 +543,7 @@ class Controller:
         ev.append(('reading', data))
         if not failed:
             ev.extend(self.learner.add(self.anchor, u))
+        elif 2 in failed and min(t_dn) < P.TRAVEL_MIN_DEG:
+            # the creep could not slide the arm DOWN: the relaxed residual is below about
+            # friction here (V2 §5), an upper bound the stored readings must respect (A6)
+            ev.extend(self.learner.observe_upper(self.anchor, self.f_ref, 'no slide down'))
