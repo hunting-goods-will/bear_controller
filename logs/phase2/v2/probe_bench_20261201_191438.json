@@ -1,0 +1,24 @@
+{
+ "version": 1,
+ "level": 0,
+ "time": 1796177678.6812835,
+ "tables": "88204f0b085c",
+ "result": {
+  "level": 0,
+  "reason": "ABORT: unexpected RuntimeError('enable refused: mode reads 0, not 2')"
+ },
+ "wearer": "bench",
+ "note": "SH-3",
+ "seconds": 0.526,
+ "disabled_at_s": 0.528,
+ "ctrl_c_seen": 0,
+ "ctrl_c_ignored": 0,
+ "theta_p_act": 98.0,
+ "notes": [
+  "start: act 115.37 deg, 24.91 V, 23.6 C; found {'limit_i_max': 5.0, 'mode': 0, 'p_gain_iq': 0.019999999552965164, 'i_gain_iq': 0.019999999552965164, 'd_gain_iq': 0.0, 'p_gain_id': 0.019999999552965164, 'i_gain_id': 0.019999999552965164, 'd_gain_id': 0.0, 'p_gain_velocity': 1.0, 'i_gain_velocity': 0.009999999776482582, 'd_gain_velocity': 0.0, 'p_gain_position': 0.0, 'i_gain_position': 0.0, 'd_gain_position': 0.0, 'limit_velocity_max': 1000.0, 'limit_acc_max': 50.0, 'limit_position_min': -50.26548385620117, 'limit_position_max': 50.26548385620117}",
+  "rest act 115.36 deg; plan 4.74 s of motion; stillness took 0.51 s",
+  "restore: a lost limit_position_max write was retried",
+  "restored every changed setting and the mode to the values found"
+ ],
+ "csv": "probe_bench_20261201_191438.csv"
+}
