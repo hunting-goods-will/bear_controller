@@ -4,8 +4,9 @@ run_probe.py owns the bus, Position Mode, the loop and its aborts; this module o
 motion plan, the per-sample checks, the reading and the level decision, and the probe file.
 
 The probe is a short sweep of the EMPTY vest arm, at PROBE_SPEED_RAD_S, in Position Mode with
-the table sweeps' gains and limits: down from where the arm rests (top region) to theta_p,
-a short dwell, back up to the rest angle. The reading is the sweep-table method itself:
+the table sweeps' gains and limits: down from where the arm rests (top region) to the
+turnaround PROBE_TURN_ACT_DEG (below the read band), a short dwell, back up to the rest angle.
+theta_p (PROBE_ACT_DEG) only places the read band. The reading is the sweep-table method itself:
 y = -(mean torque on the down leg + mean torque on the up leg) / 2 over the read band,
 compared with y_L at the band's mean vest angle. Torque + = up, N m; angles in degrees.
 """
@@ -28,20 +29,27 @@ def table_ok():
 
 
 def ramp_ok():
-    """Both legs must be at constant speed across the whole read band: the down leg's start
-    ramp ends below the band's top for the LOWEST allowed rest, and the bottom ramp (around
-    theta_p) ends below the band's bottom (Claude Code review, Nov 30)."""
+    """The setpoint must move at constant speed while the arm crosses the read band:
+    - the down leg's start ramp ends above the band's top for the LOWEST allowed rest
+      (Claude Code review, Nov 30);
+    - A13 (Dec 1): the down leg's stop ramp starts below the band's bottom by the design lag
+      (PROBE_LAG_DOWN_DEG; the arm lags up to 5.7 deg at L3), so the lagging arm has left the
+      band before the setpoint slows;
+    - so the up leg's start ramp (from the turnaround) also ends below the band's bottom.
+    The up leg's top end is covered per probe: samples in either stop ramp are not read."""
     ramp_deg = 0.5 * math.degrees(P.PROBE_SPEED_RAD_S) * P.PROBE_RAMP_S
+    lo = P.PROBE_ACT_DEG + P.PROBE_READ_DEG[0]
     return (P.PROBE_READ_DEG[1] + ramp_deg < P.PROBE_ABOVE_DEG
-            and ramp_deg < P.PROBE_READ_DEG[0])
+            and P.PROBE_TURN_ACT_DEG + ramp_deg + P.PROBE_LAG_DOWN_DEG <= lo)   # also covers the
+    # up leg's start ramp (it ends at turnaround + ramp_deg, below the band)
 
 
 class Plan:
-    """Trapezoid-velocity legs: rest -> theta_p, dwell, theta_p -> rest."""
+    """Trapezoid-velocity legs: rest -> turnaround, dwell, turnaround -> rest."""
 
     def __init__(self, rest_act_deg):
         self.rest = float(rest_act_deg)
-        self.tp = P.PROBE_ACT_DEG
+        self.tp = P.PROBE_TURN_ACT_DEG                      # the turnaround (A13), not theta_p
         v = math.degrees(P.PROBE_SPEED_RAD_S)               # deg/s
         self.v, self.r = v, P.PROBE_RAMP_S
         d = self.rest - self.tp
@@ -76,14 +84,16 @@ class Plan:
         return d - 0.5 * a * t2 * t2
 
     def goal(self, t):
-        """(goal act deg, phase) at t s after the start of motion; phase 'done' at the end."""
+        """(goal act deg, phase) at t s after the start of motion. Phases: 'down', 'down_stop'
+        (the down leg's final stop ramp), 'dwell', 'up', 'up_stop', and 'done' at the end. Only
+        'down' and 'up' samples are read (A13)."""
         if t < self.leg:
-            return self.rest - self._dist(t), 'down'
+            return self.rest - self._dist(t), ('down' if t < self.leg - self.r else 'down_stop')
         if t < self.leg + P.PROBE_DWELL_S:
             return self.tp, 'dwell'
         t3 = t - self.leg - P.PROBE_DWELL_S
         if t3 < self.leg:
-            return self.tp + self._dist(t3), 'up'
+            return self.tp + self._dist(t3), ('up' if t3 < self.leg - self.r else 'up_stop')
         return self.rest, 'done'
 
 
@@ -129,6 +139,13 @@ class Reading:
         out.update(y=round(y, 4), vest=round(vest, 3), split=round(split, 4),
                    dist={str(L): round(v, 4) for L, v in dist.items()})
         if len(ok) == 1:
+            f_tab = P.friction(ok[0], vest)
+            out['split_table'] = round(f_tab, 4)
+            if abs(split - f_tab) > P.PROBE_SPLIT_TOL_NM:      # A13.1: a hand or load on one leg
+                out['reason'] = (f"y fits L{ok[0]}, but the friction split {split:.3f} N m is "
+                                 f"{split - f_tab:+.3f} from the table's {f_tab:.3f} (tolerance "
+                                 f"{P.PROBE_SPLIT_TOL_NM:g}): a hand or a load on one leg?")
+                return out
             out['level'] = ok[0]
             out['reason'] = 'match'
         elif not ok:

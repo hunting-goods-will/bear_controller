@@ -125,11 +125,19 @@ class BearInterface:
                                f"{err if err is None else hex(err)} "
                                f"(need 0 and 0x80)")
 
-        # Position Mode, and confirm it.
-        self.bear.set_mode((self.id, 2))
-        (mode,), _ = self.bear.get_mode(self.id)[0]
+        # Position Mode, and confirm it. Up to 3 write + read-back attempts: a register write
+        # is sometimes lost on this bus (Dec 1 SH-3 #2: the mode write was lost once and the
+        # probe refused). Disabled, and each attempt is confirmed, so a retry does no harm.
+        self.last_mode_attempts = None
+        mode = None
+        for attempt in range(1, 4):
+            self.bear.set_mode((self.id, 2))
+            (mode,), _ = self.bear.get_mode(self.id)[0]
+            if mode == 2:
+                self.last_mode_attempts = attempt
+                break
         if mode != 2:
-            raise RuntimeError(f"enable refused: mode reads {mode}, not 2")
+            raise RuntimeError(f"enable refused: mode reads {mode}, not 2 (3 attempts)")
 
         # Goal = where the arm is, and confirm it (a lost or ignored write would
         # leave an old goal, and enabling would drive to it).

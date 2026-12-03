@@ -626,7 +626,8 @@ def section3():
         ('already enabled', dict(pre=lambda f: (setattr(f, 'te', 1), setattr(f, 'te_visible', 1))),
          'torque_enable 1', []),
         ('error byte latched', dict(pre=lambda f: setattr(f, 'err', 0x81)), 'error byte', []),
-        ('mode write lost', dict(kw=dict(drop={'mode'})), 'mode reads', ['mode']),
+        # A13 (Dec 1): enable_position_mode retries a lost mode write up to 3 times
+        ('mode write always lost', dict(kw=dict(drop={'mode'})), 'mode reads', ['mode', 'mode', 'mode']),
         ('goal outside limits (119 deg, ignored)', dict(target=math.radians(119.0)),
          'not settled', ['mode', 'goal_position']),
         ('arm 2 deg away from the goal', dict(offset=math.radians(-2.0)),

@@ -185,7 +185,7 @@ RUN_CAP_WORN_S = 60.0
 # ---- Pre-donning probe (STAGE2_SPECS v1.0 1c, as amended Nov 29: Position Mode) ----------
 # The probe is a short sweep, run with the cuff EMPTY, in the same Position Mode, gains and
 # limits as observer_excitation.py's table sweeps, so its reading is the table method itself.
-PROBE_ACT_DEG = 98.0               # theta_p, act (vest 170); read band vest 171.5-175.5.
+PROBE_ACT_DEG = 98.0               # theta_p, act (vest 170): DEFINES the read band (vest 171.5-175.5).
                                    # PROBE_RANGE_RESULTS_NOV30 v1.1 (A10, OK'd by Sam Nov 30): min
                                    # gap 1.56 N m, and the band stays below L3's drop above vest
                                    # 176, so a +-2 deg frame shift moves L3's reading <= 0.24.
@@ -204,10 +204,39 @@ PROBE_ABORT_S = 9.9                # the loops abort here, so the disable is don
 PROBE_READ_DEG = (1.5, 5.5)        # read band: this far ABOVE theta_p, constant-speed parts
 PROBE_TOL_NM = 0.5                 # |y_probe - y_L| to accept level L
 PROBE_BAND_DOWN_NM = 0.8           # torque band: u >= -(y_L3 + f_L3 + this)
-PROBE_BAND_UP_NM = 0.3             #              u <= -(y_L1 - f_L1 - this) inside the tables
+PROBE_BAND_UP_NM = 0.5             #              u <= -(y_L1 - f_L1 - this) inside the tables.
+                                   # A13.2 (Dec 2): was 0.3. On the Nov 30 L1 sweeps' up leg the
+                                   # 20 ms mean came within 0.006 / 0.022 N m of the 0.3 limit at
+                                   # act 101-103 (inside the read band), 4-10 windows per sweep
+                                   # within 0.05 [Claude Code + Opus], so blind L1 probes would
+                                   # often end NO LEVEL (a B2 failure). One-leg hands are now
+                                   # caught by the friction-split check; a steady load stays A2.
 PROBE_BAND_UP_ABOVE_TABLES_NM = 1.0   # above the tables' top: u <= +this (y unknown there)
-PROBE_TRACK_DEG = 4.0               # goal - position. Position Mode lags ~1.4 deg at 0.10 rad/s
-                                   # (STATE 2.5), so ~2.1 at 0.15: 1c's 2 deg was for a Mode 0 PI
+PROBE_TRACK_DEG = 8.0               # |goal - position|. A13 (Dec 1): the Nov 30 probe-range sweeps
+                                   # (same gains, 0.15 rad/s) lag on the down leg by up to 3.5 / 4.6
+                                   # / 5.7 deg at L1 / L2 / L3, and up to 3.4 on the up leg. The old
+                                   # 4.0 (from 1.4 deg at 0.10 rad/s) aborted SH-3 at 1.56 s.
+# A13 (Dec 1): the legs turn and end OUTSIDE the read band, so the LAGGING arm crosses the whole
+# band while the setpoint still moves at constant speed (the Nov 30 sweeps turned at act 85).
+PROBE_TURN_ACT_DEG = 91.5          # down leg's turnaround (vest 163.5). Band bottom 99.5 - design
+                                   # lag 7.0 - the stop ramp 0.86 = 91.64 >= 91.5 (probe.ramp_ok).
+                                   # L3's down leg draws 8.8-8.9 A in act 91.5-98 vs 8.65-8.8 A
+                                   # above (Claude Code, Dec 2), and 9.0-9.08 A in the 0.3 s after
+                                   # the setpoint stops: ~0.3 A more than turning at 98.
+PROBE_LAG_DOWN_DEG = 7.0           # design down-leg lag for probe.ramp_ok (measured max 5.7)
+PROBE_SPLIT_TOL_NM = 0.4           # A13.1 (Dec 2): the friction split (half the up-minus-down
+                                   # torque difference) must be within this of the matched level's
+                                   # table friction. Nov 30 sweeps, read band: within +-0.035 at
+                                   # every level. A hand on ONE leg skews it (Claude Code: L1 with
+                                   # +3 N m on the down leg read L2, split 2.35 vs 0.85); with an 8
+                                   # deg tracking limit, tracking no longer catches that hand. A
+                                   # wrong level needs y off by >= 0.7, i.e. the split off by >= 0.7.
+# The up leg still ends at the rest angle (lifting the empty arm above its rest would need
+# upward torque close to the torque band's +1.0 limit at L1). Samples taken while either leg's
+# setpoint is in its final stop ramp are NOT read (phases 'down_stop' / 'up_stop'), so a lagging
+# arm is read only at constant setpoint speed. At L1 (rest ~108.5, up lag <= 2.7 deg measured)
+# the arm leaves the band 1.5 deg before the up leg's stop ramp; at L2/L3 the arm rests on the
+# stop (~115.8). Too few samples -> NO LEVEL, never a guess.
 PROBE_SPEED_TRIP_RAD_S = 0.30
 PROBE_I_MAX_A = 10.0               # aborts 9.5 A x3, trip 9.8 A (observer_excitation's rule)
 PROBE_TEMP_MAX_C = 50.0

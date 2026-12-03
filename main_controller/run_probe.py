@@ -14,17 +14,21 @@ WHAT IT DOES (STAGE2 1c; numbers in v2_params PROBE_*):
      a vest arm resting there means the cuff is empty.
      It refuses, before any write, if the sweep can't finish inside the budget.
   2. Reads every setting it will change (and the mode). Writes the table sweeps' Position-Mode
-     settings (gains, velocity 1, acc 5, position limits theta_p - 10 .. 125 deg), each
+     settings (gains, velocity 1, acc 5, position limits turnaround - 10 .. 125 deg), each
      written and read back in turn, then limit_i_max 10 A (set_current_limit). Enables
      Position Mode at the rest angle once the setpoint has settled, and checks the budget again.
-  3. A short sweep: down to theta_p at 0.15 rad/s, a 0.3 s dwell, back up to the rest angle.
-     Each 4 ms: goal write, one bulk read (position, velocity, iq, temperatures, voltage).
+  3. A short sweep: down to the turnaround (act 91.5) at 0.15 rad/s, a 0.3 s dwell, back up to
+     the rest angle. Each 4 ms: goal write, one bulk read (position, velocity, iq, temperatures,
+     voltage). A13 (Dec 1): the arm lags the setpoint by up to ~6 deg, so the legs turn and end
+     beyond the read band, and samples in a leg's stop ramp are not read.
   4. Disables (confirmed; Ctrl-C is ignored from here to the end), then restores EVERY
      setting it changed, and the mode, to the value it found (Claude Code review, Nov 30:
      run_v2 must never start on Position-Mode settings; run_v2 also refuses unless the
      actuator reads its power-up configuration, v2_params.POWERUP_CONFIG).
   5. Reading = the sweep-table method on the read band; level = the one table within
-     0.5 N m. Prints DONE (level) or NO LEVEL (why) and the time used.
+     0.5 N m, and only if the friction split is within 0.4 N m of that level's table
+     friction (A13.1: a hand or load on one leg). Prints DONE (level) or NO LEVEL (why)
+     and the time used.
 
 WHY POSITION MODE (amendment to 1c's Mode 0 PI, Nov 29): the probe then IS a table sweep
 (same firmware loop, gains, limits, speed method), so its reading needs no new controller.
@@ -33,7 +37,7 @@ last goal by the firmware, at <= 10 A. The e-stop works in every mode.
 
 ABORTS -> disable at once (the spring returns the empty arm to the top, as when you let go
 of it), NO LEVEL, the reason in the file: error byte or e-stop bit; a failed read; |iq| >=
-9.8 A once or >= 9.5 A x3; tracking error > 4 deg; position-derived speed > 0.3 rad/s; the
+9.8 A once or >= 9.5 A x3; tracking error > 8 deg (A13); position-derived speed > 0.3 rad/s; the
 20 ms mean torque outside the band (an arm or a hand: probe.band); temperature >= 50 C;
 a loop gap > 10 ms; the 9.9 s loop stop; Ctrl-C. A NaN read counts as a failed read.
 
@@ -65,7 +69,7 @@ LOOP_GAP_TRIP_S = 0.010
 IQ_ABORT_A, IQ_ABORT_N = P.PROBE_I_MAX_A - 0.5, 3
 IQ_TRIP_A = P.PROBE_I_MAX_A - 0.2
 BAND_MEAN_N = 5                      # 20 ms mean of the torque for the band check
-LIMIT_POS_MIN_DEG = P.PROBE_ACT_DEG - 10.0
+LIMIT_POS_MIN_DEG = P.PROBE_TURN_ACT_DEG - 10.0     # A13: 10 deg below the lowest goal
 LIMIT_POS_MAX_DEG = 125.0
 READ_REGS = BearInterface.LOOP_READ_REGS_V      # pos, vel, iq, temp_w, temp_p, voltage
 # The table sweeps' Position-Mode settings (observer_excitation.py, Oct-Nov)
@@ -258,6 +262,8 @@ def main(argv=None):
             notes.append(f"lost writes retried: {retried}")
         iface.enable_position_mode(math.radians(rest), settle_reads=3)   # setpoint settled, not passing through
         t_settled = time.monotonic()
+        if (getattr(iface, 'last_mode_attempts', 1) or 1) > 1:
+            notes.append(f"lost mode write retried ({iface.last_mode_attempts} attempts)")
         notes.append(f"setpoint settled {t_settled - t0:.2f} s after the stillness start")
         sigint.check()                             # before any motion
         if t_settled - t0 + plan.total > P.PROBE_ABORT_S:
@@ -388,7 +394,7 @@ def main(argv=None):
         extra = {'wearer': a.wearer, 'note': a.note, 'seconds': None if t_done is None else round(t_done, 3),
                  'disabled_at_s': None if t_disabled is None else round(t_disabled, 3),
                  'ctrl_c_seen': sigint.count, 'ctrl_c_ignored': sigint.count - sigint.acted,
-                 'theta_p_act': P.PROBE_ACT_DEG, 'notes': notes, 'csv': os.path.basename(base) + '.csv'}
+                 'theta_p_act': P.PROBE_ACT_DEG, 'turn_act': P.PROBE_TURN_ACT_DEG, 'notes': notes, 'csv': os.path.basename(base) + '.csv'}
         d = PR.write_probe_file(base + '.json', result, extra)
         PR.write_probe_file(os.path.join(LOG_SUBDIR, f"probe_{a.wearer}_latest.json"), result, extra)
         with open(base + '.csv', 'w', newline='') as f:
