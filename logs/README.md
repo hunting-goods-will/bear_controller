@@ -25,7 +25,8 @@ Paths are under `logs/`.
 ### 2026-12-02 (spring not recorded in the files)
 
 Pre-donning probe bench shakedown after A13.2 (turnaround act 91.5, tracking 8 deg, mode-write
-retry, friction-split check, upper band 0.5). Empty arm, `--wearer bench`, note SH-n. The probe
+retry, friction-split check, upper band 0.5). Empty arm, `--wearer bench`: SH-1..SH-3 (22:58-23:01),
+then a 15-run series S1-01..S1-15 (23:22-23:41), every one DONE (5 at L1, 5 at L2, 5 at L3, in mixed order; the dial setting is not in the files). The probe
 CSVs do not record argv or git; the runs came after `c566794` (22:45). Each run's result JSON is
 on `main` under `logs/phase2/v2/`. Every run had lost writes, all recovered by the retries.
 
@@ -34,6 +35,21 @@ on `main` under `logs/phase2/v2/`. Every run had lost writes, all recovered by t
 | `phase2/v2/probe_bench_20261202_225853.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-3 | DONE L3 (y 4.124, split 1.117 vs table 1.183), 6.74 s; rest act 114.96; 1 lost setting write + 3 lost restore writes retried | not recorded |
 | `phase2/v2/probe_bench_20261202_230028.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-2 | DONE L2 (y 2.513, split 1.057 vs table 1.051), 7.26 s; rest act 116.56; 7 lost setting writes, the mode write (2 attempts) and 3 lost restore writes retried | not recorded |
 | `phase2/v2/probe_bench_20261202_230135.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-1 | DONE L1 (y 0.968, split 0.860 vs table 0.850), 7.12 s; rest act 116.54; 8 lost setting writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232242.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-01 | DONE L1 (y 0.961, split 0.839 vs table 0.850), 6.77 s; rest act 114.35; 6 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232314.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-02 | DONE L1 (y 0.959, split 0.816 vs table 0.850), 6.52 s; rest act 113.61; 7 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232444.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-03 | DONE L3 (y 4.147, split 1.093 vs table 1.183), 7.28 s; rest act 116.46; 8 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232629.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-04 | DONE L2 (y 2.517, split 1.050 vs table 1.051), 7.08 s; rest act 116.23; 8 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232652.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-05 | DONE L2 (y 2.511, split 1.030 vs table 1.051), 6.75 s; rest act 114.32; 9 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232758.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-06 | DONE L3 (y 4.167, split 1.106 vs table 1.182), 7.28 s; rest act 116.53; 16 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_232925.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-07 | DONE L1 (y 0.958, split 0.807 vs table 0.850), 7.06 s; rest act 115.98; 3 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233041.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-08 | DONE L2 (y 2.521, split 1.027 vs table 1.051), 6.99 s; rest act 115.96; 10 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233249.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-09 | DONE L1 (y 0.971, split 0.793 vs table 0.850), 6.87 s; rest act 115.10; 3 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233409.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-10 | DONE L3 (y 4.156, split 1.091 vs table 1.182), 7.06 s; rest act 115.93; 5 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233522.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-11 | DONE L2 (y 2.538, split 1.035 vs table 1.051), 7.00 s; rest act 115.99; 3 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233647.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-12 | DONE L3 (y 4.174, split 1.093 vs table 1.182), 6.97 s; rest act 115.98; 2 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233801.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-13 | DONE L1 (y 0.974, split 0.781 vs table 0.850), 6.88 s; rest act 115.12; 4 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_233924.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-14 | DONE L2 (y 2.522, split 1.021 vs table 1.051), 6.82 s; rest act 115.19; 7 lost writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_234105.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-15 | DONE L3 (y 4.171, split 1.082 vs table 1.183), 6.69 s; rest act 114.34; 2 lost writes retried | not recorded |
 
 ### 2026-12-01 (spring not recorded in the files)
 
