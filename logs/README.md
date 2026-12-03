@@ -22,6 +22,30 @@ Oct 28); L2 = Level 2, Low zone (from Oct 29). "no data" = header/footer only, n
 folder notes below discuss this file (reviews and corrections live there, e.g. watchdog T4).
 Paths are under `logs/`.
 
+### 2026-12-02 (spring not recorded in the files)
+
+Pre-donning probe bench shakedown after A13.2 (turnaround act 91.5, tracking 8 deg, mode-write
+retry, friction-split check, upper band 0.5). Empty arm, `--wearer bench`, note SH-n. The probe
+CSVs do not record argv or git; the runs came after `c566794` (22:45). Each run's result JSON is
+on `main` under `logs/phase2/v2/`. Every run had lost writes, all recovered by the retries.
+
+| File | Run type | Key arguments | Outcome | git |
+|---|---|---|---|---|
+| `phase2/v2/probe_bench_20261202_225853.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-3 | DONE L3 (y 4.124, split 1.117 vs table 1.183), 6.74 s; rest act 114.96; 1 lost setting write + 3 lost restore writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_230028.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-2 | DONE L2 (y 2.513, split 1.057 vs table 1.051), 7.26 s; rest act 116.56; 7 lost setting writes, the mode write (2 attempts) and 3 lost restore writes retried | not recorded |
+| `phase2/v2/probe_bench_20261202_230135.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-1 | DONE L1 (y 0.968, split 0.860 vs table 0.850), 7.12 s; rest act 116.54; 8 lost setting writes retried | not recorded |
+
+### 2026-12-01 (spring not recorded in the files)
+
+First pre-donning probe bench shakedown, before A13 (turnaround at theta_p act 98, tracking
+limit 4 deg). Empty arm, `--wearer bench`, note SH-3. The probe CSVs do not record argv or git;
+HEAD was `5c3c6ff` at the time. Result JSONs are on `main` under `logs/phase2/v2/`.
+
+| File | Run type | Key arguments | Outcome | git |
+|---|---|---|---|---|
+| `phase2/v2/probe_bench_20261201_191417.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-3 | NO LEVEL: abort, tracking error -4.00 deg at act 113.1 (1.56 s); rest act 115.83; 5 lost restore writes (incl. mode) retried; restored | not recorded |
+| `phase2/v2/probe_bench_20261201_191438.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note SH-3 | NO LEVEL: enable refused, mode reads 0 not 2 (the mode write was lost; 0.53 s); no data rows; rest act 115.36; restored | not recorded |
+
 ### 2026-11-30 (spring not recorded in the files)
 
 Short bare sweeps over the top band with the new `--top-deg` option (`2c23550`), about 10 s planned each.
