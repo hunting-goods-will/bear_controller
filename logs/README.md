@@ -50,6 +50,7 @@ on `main` under `logs/phase2/v2/`. Every run had lost writes, all recovered by t
 | `phase2/v2/probe_bench_20261202_233801.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-13 | DONE L1 (y 0.974, split 0.781 vs table 0.850), 6.88 s; rest act 115.12; 4 lost writes retried | not recorded |
 | `phase2/v2/probe_bench_20261202_233924.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-14 | DONE L2 (y 2.522, split 1.021 vs table 1.051), 6.82 s; rest act 115.19; 7 lost writes retried | not recorded |
 | `phase2/v2/probe_bench_20261202_234105.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer bench, note S1-15 | DONE L3 (y 4.171, split 1.082 vs table 1.183), 6.69 s; rest act 114.34; 2 lost writes retried | not recorded |
+| `phase2/v2/truth_S1.csv.gz` | truth sheet for S1-01..S1-15 (probe_id, session, kind, dial) | - | dial = the level each probe determined; Sam confirmed every S1 reading was correct (Dec 2), so this is not an independent record of the dial | - |
 
 ### 2026-12-01 (spring not recorded in the files)
 
