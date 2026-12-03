@@ -22,6 +22,19 @@ Oct 28); L2 = Level 2, Low zone (from Oct 29). "no data" = header/footer only, n
 folder notes below discuss this file (reviews and corrections live there, e.g. watchdog T4).
 Paths are under `logs/`.
 
+### 2026-12-03 (W0: first worn run after A13.2; probe at 23:56 on Dec 2)
+
+Session W0, wearer sam. The pre-donning probe (`--wearer sam`, no note; empty arm) read L3, and
+the worn run used it through `--probe-file` ("L3, 6 min old; level used=3"). The worn run's
+header records `git e5b52ae dirty=no`; the probe CSV records no git (the run came after `e5b52ae`).
+Result JSONs and the learner state are also on `main` under `logs/phase2/v2/`.
+
+| File | Run type | Key arguments | Outcome | git |
+|---|---|---|---|---|
+| `phase2/v2/probe_sam_20261202_235647.csv.gz` | pre-donning probe (Position Mode, empty arm) | wearer sam, no note | DONE L3 (y 4.146, split 1.072 vs table 1.183), 7.28 s; rest act 116.51; 5 lost setting writes, the mode write (2 attempts) and 2 lost restore writes retried | not recorded |
+| `phase2/v2/v2_worn_L3_20261203_000411.csv.gz` | v2 worn, note W0 | --level L3 --cap-a 8.0 --alpha 0 --wearer sam --run-s 60 --target-vest 152,160 --probe-file logs/phase2/v2/probe_sam_latest.json --note W0 --fresh-learner | completed (60 s cap); 2 holds at vest 153.8: reading 1 rejected (check 4 failed, u 2.302), reading 2 accepted (u 2.994); disable and limit_i_max restore confirmed | e5b52ae clean |
+| `phase2/v2/learner_sam_20261203.json.gz` | learner state file (sam), saved after W0 | - | one reading: vest 153.778, u 2.994 | - |
+
 ### 2026-12-02 (spring not recorded in the files)
 
 Pre-donning probe bench shakedown after A13.2 (turnaround act 91.5, tracking 8 deg, mode-write
