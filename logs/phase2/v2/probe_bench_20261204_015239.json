@@ -1,0 +1,28 @@
+{
+ "version": 1,
+ "level": 0,
+ "time": 1796374361.9053524,
+ "tables": "88204f0b085c",
+ "result": {
+  "level": 0,
+  "reason": "ABORT: speed -0.31 rad/s"
+ },
+ "wearer": "bench",
+ "note": "S2-18",
+ "seconds": 2.204,
+ "disabled_at_s": 2.206,
+ "ctrl_c_seen": 0,
+ "ctrl_c_ignored": 0,
+ "theta_p_act": 98.0,
+ "turn_act": 91.5,
+ "notes": [
+  "start: act 115.97 deg, 24.16 V, 28.8 C; found {'limit_i_max': 5.0, 'mode': 0, 'p_gain_iq': 0.019999999552965164, 'i_gain_iq': 0.019999999552965164, 'd_gain_iq': 0.0, 'p_gain_id': 0.019999999552965164, 'i_gain_id': 0.019999999552965164, 'd_gain_id': 0.0, 'p_gain_velocity': 1.0, 'i_gain_velocity': 0.009999999776482582, 'd_gain_velocity': 0.0, 'p_gain_position': 0.0, 'i_gain_position': 0.0, 'd_gain_position': 0.0, 'limit_velocity_max': 1000.0, 'limit_acc_max': 50.0, 'limit_position_min': -50.26548385620117, 'limit_position_max': 50.26548385620117}",
+  "rest act 115.97 deg; plan 6.39 s of motion; stillness took 0.51 s",
+  "lost writes retried: ['p_gain_velocity', 'i_gain_velocity', 'limit_velocity_max']",
+  "setpoint settled 1.11 s after the stillness start",
+  "restore: a lost limit_position_max write was retried",
+  "restore: a lost mode write was retried",
+  "restored every changed setting and the mode to the values found"
+ ],
+ "csv": "probe_bench_20261204_015239.csv"
+}

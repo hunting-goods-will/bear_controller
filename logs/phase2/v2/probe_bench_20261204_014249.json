@@ -1,0 +1,37 @@
+{
+ "version": 1,
+ "level": 2,
+ "time": 1796373776.5812669,
+ "tables": "88204f0b085c",
+ "result": {
+  "level": 2,
+  "n_down": 88,
+  "n_up": 89,
+  "y": 2.5025,
+  "vest": 173.498,
+  "split": 1.013,
+  "dist": {
+   "1": 1.5605,
+   "2": 0.0069,
+   "3": 1.6251
+  },
+  "split_table": 1.0513,
+  "reason": "match"
+ },
+ "wearer": "bench",
+ "note": "S2-08",
+ "seconds": 6.737,
+ "disabled_at_s": 6.739,
+ "ctrl_c_seen": 0,
+ "ctrl_c_ignored": 0,
+ "theta_p_act": 98.0,
+ "turn_act": 91.5,
+ "notes": [
+  "start: act 114.36 deg, 24.20 V, 28.1 C; found {'limit_i_max': 5.0, 'mode': 0, 'p_gain_iq': 0.019999999552965164, 'i_gain_iq': 0.019999999552965164, 'd_gain_iq': 0.0, 'p_gain_id': 0.019999999552965164, 'i_gain_id': 0.019999999552965164, 'd_gain_id': 0.0, 'p_gain_velocity': 1.0, 'i_gain_velocity': 0.009999999776482582, 'd_gain_velocity': 0.0, 'p_gain_position': 0.0, 'i_gain_position': 0.0, 'd_gain_position': 0.0, 'limit_velocity_max': 1000.0, 'limit_acc_max': 50.0, 'limit_position_min': -50.26548385620117, 'limit_position_max': 50.26548385620117}",
+  "rest act 114.36 deg; plan 6.02 s of motion; stillness took 0.51 s",
+  "lost writes retried: ['p_gain_velocity']",
+  "setpoint settled 0.72 s after the stillness start",
+  "restored every changed setting and the mode to the values found"
+ ],
+ "csv": "probe_bench_20261204_014249.csv"
+}

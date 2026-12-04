@@ -1,0 +1,22 @@
+{
+ "version": 1,
+ "level": 0,
+ "time": 1796374269.459459,
+ "tables": "88204f0b085c",
+ "result": {
+  "level": 0,
+  "reason": "ABORT: arm at act 26.7 deg, not in the top region (needs >= 104.5): is the arm in the cuff?"
+ },
+ "wearer": "bench",
+ "note": "S2-16",
+ "seconds": 0.506,
+ "disabled_at_s": null,
+ "ctrl_c_seen": 0,
+ "ctrl_c_ignored": 0,
+ "theta_p_act": 98.0,
+ "turn_act": 91.5,
+ "notes": [
+  "start: act 26.72 deg, 24.17 V, 28.4 C; found {'limit_i_max': 5.0, 'mode': 0, 'p_gain_iq': 0.019999999552965164, 'i_gain_iq': 0.019999999552965164, 'd_gain_iq': 0.0, 'p_gain_id': 0.019999999552965164, 'i_gain_id': 0.019999999552965164, 'd_gain_id': 0.0, 'p_gain_velocity': 1.0, 'i_gain_velocity': 0.009999999776482582, 'd_gain_velocity': 0.0, 'p_gain_position': 0.0, 'i_gain_position': 0.0, 'd_gain_position': 0.0, 'limit_velocity_max': 1000.0, 'limit_acc_max': 50.0, 'limit_position_min': -50.26548385620117, 'limit_position_max': 50.26548385620117}"
+ ],
+ "csv": "probe_bench_20261204_015108.csv"
+}
