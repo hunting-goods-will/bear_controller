@@ -39,6 +39,15 @@ approach are still clamped to MIN_ANGLE..MAX_ANGLE; aborts and --i-max
 unchanged (5.5 A). The CSV header says no_spring=True; sweep_tables() refuses
 it unless asked (allow_no_spring), so a hold script can't use it as a spring table.
 
+--mirror (Dec 4, LEFT_MIRROR_PIN S2): the left vest arm's actuator is mounted MIRRORED
+(raising the arm DEcreases its raw angle). The bus object is wrapped in
+useful_tools/mirror_bear.MirrorBear right after the port opens, so every read, goal and
+firmware position limit is sign-flipped and the script works in its usual frame (arm up =
+angle up, top stop +116.5 after homing with set_posi(-2.0333)). Sweep mode only; refused with
+--mode sine, --no-spring and --j-sine. The CSV header records mirror=True; every CSV value is
+in the script's frame. A mirrored unit run without --mirror (or --mirror on an unmirrored unit)
+reads about -116.5 deg at the top and is refused by the start check before any write.
+
 --park auto|high|low (Nov 8): which stop to park toward before the release.
 auto (default) decides from the torque model below, which uses the Level 1
 spring table and puts the load on the arm line. With a load fitted that model
@@ -209,6 +218,9 @@ _ap.add_argument('--j-sine', action='store_true',
                       f'{J_SINE_MAX_AMP_DEG:g} deg, centre {J_SINE_CENTER_MIN_DEG:g}-'
                       f'{J_SINE_CENTER_MAX_DEG:g} deg, <= {J_SINE_MAX_FREQ_HZ:g} Hz; '
                       'raises limit_velocity_max / limit_acc_max for this run only')
+_ap.add_argument('--mirror', action='store_true',
+                 help='the actuator is mounted MIRRORED (the left arm): sign-flip every read, '
+                      'goal and position limit (useful_tools/mirror_bear.py); sweep only')
 _ap.add_argument('--park', choices=('auto', 'high', 'low'), default='auto',
                  help='stop to park toward before the release: auto (torque model; '
                       'bare rig only), high or low (required with a load)')
@@ -240,6 +252,15 @@ if NO_SPRING:
         _ap.error("--no-spring keeps --i-max at its default (5.5 A)")
     if _args.park == 'high':
         _ap.error("--no-spring parks LOW (the released arm drops); --park high refused")
+MIRROR = _args.mirror
+if MIRROR:
+    if _args.mode != 'sweep':
+        _ap.error("--mirror is for --mode sweep only (LEFT_MIRROR_PIN S2)")
+    if NO_SPRING:
+        _ap.error("--mirror is not for the --no-spring friction map")
+    if _args.j_sine:
+        _ap.error("--mirror is not for --j-sine")
+    from mirror_bear import MirrorBear     # useful_tools/, next to this script; before the port opens
 if _args.arm_mass_kg > 0 and _args.park == 'auto':
     _ap.error("a load is fitted (--arm-mass-kg > 0): give --park high or --park low. "
               "The auto choice uses the Level 1 spring table and an on-axis load and "
@@ -513,6 +534,8 @@ class Abort(RuntimeError):
 
 
 iface = BearInterface()
+if MIRROR:
+    iface.bear = MirrorBear(iface.bear)    # before any read: the script only ever sees the flip
 S = {}   # loop state: t_enable, t_prev, next, n, temps, warned
 
 
@@ -791,6 +814,8 @@ try:
     print(f"  load {ARM_MASS_KG:.4f} kg at {ARM_COM_M * 1000:.1f} mm ({LOAD_LABEL})")
     if NO_SPRING:
         print("  NO SPRING (friction map): starts low, parks LOW, released arm drops to the stop")
+    if MIRROR:
+        print("  MIRRORED actuator (--mirror): reads, goals and position limits are sign-flipped")
     print("=" * 74)
     print(f"pos {math.degrees(pos):.2f} deg  err {err}  "
           f"w {S['temps']['w']:.1f}C  p {S['temps']['p']:.1f}C")
@@ -876,7 +901,7 @@ try:
             f"amp_deg={AMP_DEG} center_deg={CENTER_DEG} cycles={CYCLES} "
             f"j_sine={J_SINE} i_max={LIMIT_I_MAX:g} bottom_deg={SWEEP_BOTTOM_DEG:g} "
             f"top_deg={SWEEP_TOP_DEG:g} "
-            f"no_spring={NO_SPRING}\n")
+            f"no_spring={NO_SPRING}{' mirror=True' if MIRROR else ''}\n")
     f.write(f"# units: t s since the enable command (time.monotonic), taken at "
             f"the start of the cycle (before the goal write); loop_dt s; "
             f"goal_pos, pos rad; vel rad/s (present_velocity register); "

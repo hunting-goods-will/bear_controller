@@ -64,6 +64,14 @@ STOPS EARLY ONLY FOR
   other than the watchdog's; 65 C; a disable not confirmed; a 6th recovery;
   a refused re-enable.
 
+--accept-joint-limit-latch (read mode only; Dec 4, LEFT_MIRROR_PIN S4): for a unit that
+powers up with its Joint Limit latched (torque_enable 3, error 0x90: the left arm's sticky
+unit, whose flash limits are -5..125 deg). The preflight then requires EXACTLY torque_enable 3
+and error 0x90 (without the flag: exactly 0 and 0x80); the torque_enable re-check expects 3
+(0, 1 or 2 stops the run); error-byte events and the detail file are relative to 0x90, so a
+steady latch is not "unusual" on every exchange, and any change from it is an event. Still
+ZERO writes. The header records the flag.
+
 REFUSES BEFORE OPENING THE PORT: bad arguments; --expect not matching the
 actual scheduler (an RT run that isn't, or the reverse); --reopen/--pause
 with enabled0. REFUSES BEFORE ANY WRITE: torque_enable != 0 or a fault
@@ -320,6 +328,9 @@ def parse_args(argv):
                     help='read mode: stop all traffic every S s (0 = never) ...')
     ap.add_argument('--pause-s', type=float, default=0.0, help='... for this long')
     ap.add_argument('--label', default='', help='free text into the header')
+    ap.add_argument('--accept-joint-limit-latch', action='store_true',
+                    help='read mode only: the unit is latched (torque_enable 3, error 0x90) and '
+                         'stays so; expect exactly that instead of 0 / 0x80')
     ap.add_argument('--no-tap', action='store_true',
                     help='do not record raw bytes (only to check the tap changes nothing)')
     a = ap.parse_args(argv)
@@ -339,6 +350,8 @@ def parse_args(argv):
         ap.error('--pause-s must be shorter than --pause-every')
     if a.reopen_every and a.pause_every:
         ap.error('one discriminator per run: --reopen-every OR --pause-every')
+    if a.mode == 'enabled0' and a.accept_joint_limit_latch:
+        ap.error('--accept-joint-limit-latch is read mode only (a latched unit is never enabled)')
     if a.mode == 'enabled0' and (a.reopen_every or a.pause_every):
         ap.error('--reopen-every / --pause-every are read mode only (silence would trip '
                  'the watchdog of an enabled motor)')
@@ -362,7 +375,9 @@ class Soak:
         self.enabled = False
         self.recoveries = 0
         self.host_gaps = 0
-        self.last_err = 0x80
+        # what a healthy reply looks like for this run (Dec 4: a latched unit in read mode)
+        self.base_te, self.base_err = (3, 0x90) if a.accept_joint_limit_latch else (0, 0x80)
+        self.last_err = self.base_err
         self.disable_failed = False
         self.outage = None
         self.t_open = self.t_traffic = None
@@ -444,10 +459,13 @@ class Soak:
         if a.mode == 'enabled0' and SAFETY_CHECKS_CONFIRMED is not True:
             raise SystemExit("REFUSED: SAFETY_CHECKS_CONFIRMED is not True in config.py")
         (te,), err = bear.get_torque_enable(i)[0]
-        if te != 0 or err != 0x80:
-            raise SystemExit(f"REFUSED: torque_enable={te}, error byte {fmt_err(err)}; need 0 and "
-                             f"0x80. This script never clears a fault: run test_connection.py, "
-                             f"or power-cycle the actuator.")
+        if te != self.base_te or err != self.base_err:
+            raise SystemExit(f"REFUSED: torque_enable={te}, error byte {fmt_err(err)}; need "
+                             f"{self.base_te} and {fmt_err(self.base_err)}"
+                             + (" (--accept-joint-limit-latch: exactly the Joint Limit latch)"
+                                if a.accept_joint_limit_latch else "")
+                             + ". This script never clears a fault: run test_connection.py, "
+                               "or power-cycle the actuator.")
         values, err = bear.bulk_read([i], READ_REGS)[0]
         if err is None or any(v is None for v in values):
             raise SystemExit("REFUSED: could not read state.")
@@ -480,7 +498,8 @@ class Soak:
             f"dirty={'yes' if dirty else 'no'}",
             f"started {time.strftime('%Y-%m-%dT%H:%M:%S%z')}  label={a.label!r}",
             f"mode={a.mode} minutes={a.minutes:g} wait_s={a.wait_s:g} reopen_every={a.reopen_every:g} "
-            f"pause_every={a.pause_every:g} pause_s={a.pause_s:g}",
+            f"pause_every={a.pause_every:g} pause_s={a.pause_s:g}"
+            f"{' accept_joint_limit_latch=True (expect torque_enable 3, error 0x90)' if a.accept_joint_limit_latch else ''}",
             f"expect={a.expect} sched={os.sched_getscheduler(0)} priority={prio} affinity={aff} "
             f"pid={os.getpid()}",
             f"COMM_TRY_NUM={COMM_TRY_NUM} COMM_TIMEOUT={COMM_TIMEOUT} period={PERIOD_S} "
@@ -616,7 +635,7 @@ class Soak:
                     if self.host_gaps <= MAX_SAME_EVENTS:
                         self.event(t_a, f"HOST GAP {gap * 1e3:.1f} ms between exchanges, none failed")
                 if err != self.last_err:                 # an event when the byte CHANGES only
-                    if err != 0x80:
+                    if err != self.base_err:
                         self.note_err(t_a, err)
                     self.last_err = err
                 if a.mode == 'read':
@@ -660,8 +679,10 @@ class Soak:
                                     f"late reply); re-reading in {TE_RECHECK_S:g} s")
                     next_te = t_c + TE_RECHECK_S
                     t_prev = None
-                elif te != 0:
-                    raise Stop(f"torque_enable reads {te}: something enabled the motor")
+                elif te != self.base_te:
+                    raise Stop(f"torque_enable reads {te} (expected {self.base_te}): "
+                               + ("the latch state changed" if self.base_te == 3
+                                  else "something enabled the motor"))
                 else:
                     next_te = t_c + TE_CHECK_EVERY_S
 
@@ -905,7 +926,7 @@ class Soak:
             f.write(f"# END {self.end_reason}\n")
         # detail: every exchange within DETAIL_WINDOW_S of anything unusual
         unusual = T[(OK == 0) | (NW > 0) | (DUR > SLOW_TX_US) | (DT > SLOW_DT_MS)
-                    | ((ERR != 0x80) & (ERR != -1))]
+                    | ((ERR != self.base_err) & (ERR != -1))]
         times = np.sort(np.concatenate([unusual, np.array([m[0] for m in self.marks], dtype=float)]))
         keep = np.zeros(n, dtype=bool)
         if len(times) and n:
@@ -915,7 +936,8 @@ class Soak:
         with open(dpath, 'w', newline='') as f:
             f.write(f"# comms_soak_test.py detail for {os.path.basename(path)}: every exchange within "
                     f"{DETAIL_WINDOW_S:g} s of a failure, a PyBEAR warning, an exchange > "
-                    f"{SLOW_TX_US:.0f} us, a gap > {SLOW_DT_MS:g} ms, an error byte != 0x80, or an event\n")
+                    f"{SLOW_TX_US:.0f} us, a gap > {SLOW_DT_MS:g} ms, an error byte != "
+                    f"{fmt_err(self.base_err)}, or an event\n")
             w = csv.writer(f)
             w.writerow(['t_open_s', 't_traffic_s', 'ok', 'n_warn', 'dur_us', 'dt_ms', 'err',
                         'pos_deg', 'vel', 'iq', 'w_temp', 'p_temp'])
