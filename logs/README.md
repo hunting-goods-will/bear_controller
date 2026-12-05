@@ -342,6 +342,8 @@ Aborted, interrupted and refused hold-bench runs from this day were deleted (Sam
 | `phase2/observer_csvs/observer_sweep_bare_20260930_150800.csv.gz` | bare sweep | L1 | i_max 5.5, bottom 30 (pre-option defaults) | complete; PARK: parked | not recorded | `summaries/phase2/observer/observer_sweep_bare_20260930_150800.txt`, `summaries/phase2/observer/observer_sweep_wrench_20260930_162234.txt` | yes |
 | `phase2/observer_csvs/observer_sweep_bare_20261204_213428.csv.gz` | H0 sweep, **left arm, L1, bare** (`--mirror`) | `--mode sweep --velocity 0.10 --soft-start-s 0.3 --bottom-deg 30 --i-max 8.5 --arm-mass-kg 0 --arm-com-m 0` | complete; parked; limit_i_max restored to 5.5 A | not recorded |
 | `phase2/observer_csvs/observer_sweep_bare_20261204_213829.csv.gz` | H0 sweep, **left arm, L1, bare** (`--mirror`) | same as above | complete; parked; limit_i_max restored to 5.5 A | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261204_214713.csv.gz` | H0 sweep, **left arm, L2, bare** (`--mirror`) | `--mode sweep --velocity 0.10 --soft-start-s 0.3 --bottom-deg 60 --i-max 8.5 --arm-mass-kg 0 --arm-com-m 0` | complete; parked; limit_i_max restored to 5.5 A | not recorded |
+| `phase2/observer_csvs/observer_sweep_bare_20261204_214814.csv.gz` | H0 sweep, **left arm, L2, bare** (`--mirror`) | same as above | complete; parked; limit_i_max restored to 5.5 A | not recorded |
 | `phase2/observer_csvs/observer_sweep_wrench_20260930_162234.csv.gz` | wrench sweep | L1 | load 0.711 kg @ 0.1651 m, i_max 5.5, bottom 30 (pre-option defaults) | complete; PARK: parked | not recorded | `summaries/phase2/observer/observer_sweep_wrench_20260930_162234.txt` | yes |
 
 ### 2026-08-21
