@@ -390,19 +390,31 @@ class BearInterface:
         return rb
 
     def configure_watchdog(self, timeout_ms):
-        """Arm the firmware watchdog for this run only. Never saved to flash."""
+        """Arm the firmware watchdog for this run only. Never saved to flash.
+
+        Up to 3 write + read-back attempts (v2.1 item 7): a single register write is sometimes
+        lost on this bus (Dec 4 W2-1: read back 0, the run refused before enable). Every caller
+        arms it while disabled, before enable(), and each attempt is confirmed, so a retry
+        cannot do harm. last_watchdog_attempts > 1 means a write was lost and retried."""
         if timeout_ms < WATCHDOG_MIN_MS or timeout_ms > WATCHDOG_MAX_MS:
             raise ValueError(f"watchdog timeout {timeout_ms} ms is outside "
                              f"{WATCHDOG_MIN_MS}-{WATCHDOG_MAX_MS} ms")
         timeout_us = int(timeout_ms * 1000)
 
-        self.bear.set_watchdog_timeout((self.id, timeout_us))
-        (readback,), err = self.bear.get_watchdog_timeout(self.id)[0]
+        self.last_watchdog_attempts = None
+        readback = err = None
+        for attempt in range(1, 4):
+            self.bear.set_watchdog_timeout((self.id, timeout_us))
+            (readback,), err = self.bear.get_watchdog_timeout(self.id)[0]
+            if readback == timeout_us:
+                self.last_watchdog_attempts = attempt
+                break
 
         if readback is None:
-            raise RuntimeError("watchdog read-back failed")
+            raise RuntimeError("watchdog read-back failed (3 attempts)")
         if readback != timeout_us:
-            raise RuntimeError(f"watchdog read back {readback} µs, wrote {timeout_us} µs")
+            raise RuntimeError(f"watchdog read back {readback} µs, wrote {timeout_us} µs "
+                               f"(3 attempts)")
         if err != 0x80:
             raise RuntimeError(f"error byte {err} after arming (0x80 = no error)")
 

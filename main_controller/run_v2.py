@@ -8,7 +8,7 @@ lives in v2_control.Controller; every number lives in v2_params.py.
 MODES
   worn   (default)  Sam wearing the vest, a second person at the e-stop.
                     --alpha 0 = hold-only session (no LIFT torque at all);
-                    --alpha 0.10 / 0.20 / 0.35 / 0.50 = assist (one step per session).
+                    --alpha 0.10 / 0.20 / 0.35 = assist (one step per session).
                     Run cap 60 s.
   bench  (--bench)  No wearer. A bench driver lifts a HEAVY payload to each --bench-angles
                     angle (ascending only), then hands the hold to the controller
@@ -59,12 +59,14 @@ RUN (from the repo root):
       [--target-vest 152,160]   (live readout of the vest angle; --no-display to turn it off)
   bench: ... --level L1 --cap-a 5.5 --bench --bench-angles 80,88,94 \\
       --payload-kg 1.137 --payload-r-m 0.213 --payload-angle-deg -29.7
-LEARNER CARRY-OVER (worn): identification needs two accepted ~24 s readings, more than
-one 60 s run holds, so the learner's window is kept between runs in
+LEARNER CARRY-OVER (worn): the learner's readings (~12 s each) are kept between runs in
 logs/phase2/v2/learner_<wearer>_<YYYYmmdd>.json: read at the start (if it exists),
-written after every run (normal end or fault). --fresh-learner starts empty. Bench runs
-never read or write it. A dial change between runs is handled by the learner itself
-(load-change reset; never moves to a stronger level without a new top pair).
+written after every run (normal end or fault). Since v2.1 the file records the probe level;
+a file recording a different probe level is not loaded. Bench runs never read or write it.
+PICK-UP PRIOR (v2.1, worn): the wearer's LATEST earlier-day learner file (by the date in its
+name) is passed to the controller as Controller(prior=...): used only for how a hold starts,
+only if it records the same probe level as today's probe, and only until a load change today.
+--fresh-learner starts empty and uses no earlier-day file either.
 Output: logs/phase2/v2/v2_<worn|bench>_<level>_<YYYYmmdd_HHMMSS>.csv, written after
 the final disable (also on a fault), chowned to SUDO_UID. '#' header, one row per
 cycle, '#' footer with every controller event and the end reason.
@@ -78,6 +80,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import time
@@ -218,6 +221,28 @@ def parse_args(argv):
     return a
 
 
+def earlier_learner(wearer, today):
+    """(path, dict) of the wearer's LATEST learner file dated before today (YYYYmmdd), or
+    (path or None, None) if there is none or it is unreadable (v2.1 pick-up prior)."""
+    pat = re.compile(r'^learner_' + re.escape(wearer) + r'_(\d{8})\.json$')
+    try:
+        names = os.listdir(LOG_SUBDIR)
+    except OSError:
+        return None, None
+    dated = sorted((m.group(1), n) for n in names
+                   if (m := pat.match(n)) and m.group(1) < today)
+    if not dated:
+        return None, None
+    path = os.path.join(LOG_SUBDIR, dated[-1][1])
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return path, (d if isinstance(d, dict) else None)
+    except (OSError, ValueError) as e:
+        print(f"WARNING: {path} unreadable ({e!r}); no earlier-day prior")
+        return path, None
+
+
 class Run:
     def __init__(self, iface, a):
         self.iface, self.a = iface, a
@@ -236,10 +261,21 @@ class Run:
                 print(f"WARNING: {self.learner_path} unreadable ({e!r}); starting fresh")
         self.resume_note = ('fresh' if resume is None else
                             f"resumed from {os.path.basename(self.learner_path)}") + bad
+        prior, self.prior_file = None, None
+        if self.learner_path and not a.fresh_learner:
+            self.prior_file, prior = earlier_learner(a.wearer, time.strftime('%Y%m%d'))
         self.probe_level, self.probe_note = load_probe_file(a.probe_file)
         print(f"Probe: {self.probe_note}")
         self.ctrl = Controller(cap_a=a.cap_a, alpha=a.alpha, resume=resume,
-                               level=self.probe_level)
+                               level=self.probe_level, prior=prior)
+        if resume is not None and not self.ctrl.learner.resumed:
+            self.resume_note += f" (NOT loaded: {self.ctrl.learner.load_note}; started fresh)"
+        if self.prior_file and prior is None:
+            self.prior_note = f"{os.path.basename(self.prior_file)}: not used: unreadable"
+        else:
+            self.prior_note = (f"{os.path.basename(self.prior_file)}: " if self.prior_file else
+                               ('' if self.learner_path else 'bench: ')) + self.ctrl.prior_note
+        print(f"Pick-up prior: {self.prior_note}")
         self.fields = tuple(getattr(self.ctrl, 'LOG_FIELDS', ()))
         cap_s = BENCH_RUN_CAP_S if a.bench else a.run_s
         self.buf = np.full((int((cap_s + 5.0) / P.PERIOD_S) + 2000,
@@ -338,6 +374,7 @@ class Run:
             f"sched {os.sched_getscheduler(0)}",
             f"log_fields {','.join(self.fields)}",
             f"learner {self.resume_note}",
+            f"pickup prior (earlier day) {self.prior_note}",
             f"probe {self.probe_note}; level used={self.probe_level}",
             f"pack {volts:.2f} V at start; warn {P.V_WARN:g}, end {P.V_END:g} (filtered "
             f"{P.V_FILTER_S:g} s); min_voltage {P.V_MIN_FIRMWARE:g} V this run",
@@ -403,7 +440,13 @@ class Run:
         rb = iface.set_current_limit(a.i_limit)
         vmin = iface.set_min_voltage(P.V_MIN_FIRMWARE)
         iface.enable()
-        self.header.append(f"watchdog {wd} us; limit_i_max {rb} A; min_voltage {vmin} V; enabled")
+        wd_n = getattr(iface, 'last_watchdog_attempts', None)
+        self.header.append(f"watchdog {wd} us" + (f" (lost write retried: {wd_n} attempts)"
+                                                  if (wd_n or 1) > 1 else "")
+                           + f"; limit_i_max {rb} A" +
+                           (f" (lost write retried: {iface.last_limit_attempts} attempts)"
+                            if (getattr(iface, 'last_limit_attempts', 1) or 1) > 1 else "")
+                           + f"; min_voltage {vmin} V; enabled")
         state, err = iface.exchange(0.0, with_voltage=True)
         if state is None:
             raise Trip("first exchange failed")
@@ -592,7 +635,8 @@ class Run:
             if clog and 'creep_cycle' in self.fields and cstate == P.HOLD:
                 k = clog[self.fields.index('creep_cycle')]
                 if k == k:
-                    cyc = f' creep {int(k)}/6' if k <= 6 else ' creep done'
+                    nk = P.CREEP_CYCLES_DISCARD + P.CREEP_CYCLES_READ
+                    cyc = f' creep {int(k)}/{nk}' if k <= nk else ' creep done'
             pack = '  PACK LOW' if getattr(self, 'pack_low', False) else ''
             line = (f'\r vest {vest:6.1f} deg{tgt}  {cstate:<6}{cyc:<11}  torque {u:4.2f} N m'
                     f'  readings {self.n_acc}/{self.n_read} ok{pack}   ')
