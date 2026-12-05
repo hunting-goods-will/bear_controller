@@ -261,6 +261,7 @@ Aborted, interrupted and refused hold-bench runs from this day were deleted (Sam
 |---|---|---|---|---|
 | `phase2/comms/comms_soak_read_20261105_144512.csv.gz` (+ `_detail`) | comms soak, read-only, RT | 30 min, COMM_TRY_NUM 3 | completed | 4c00bb7 clean |
 | `phase2/comms/comms_soak_read_20261204_021008.csv.gz` (+ `_detail`) | comms soak, read-only, RT (label 'Dec 4, before any fix') | 10 min, COMM_TRY_NUM 3, COMM_TIMEOUT 0.002, expect rt, priority 80, cpu 3 | completed: 299998 exchanges, 0 failures, 0 PyBEAR warnings, 0 gaps > 4 ms; good-exchange duration median 978 us, p99 1161, max 2000; start-to-start max 3.53 ms; all error bytes 0x80 | 90c7988 dirty |
+| `phase2/comms/comms_soak_read_20261204_201223.csv.gz` (+ `_detail`) | comms soak, read-only, RT, left arm (label 'left, Dec 4, bus gate'; `--accept-joint-limit-latch`, torque_enable 3 / error 0x90 expected) | 30 min, COMM_TRY_NUM 3, COMM_TIMEOUT 0.002, expect rt, priority 80, cpu 3 | completed: 899897 exchanges, 1 failure (outage at 1381.7 s, 20:05:24, 4.3 ms, PyBEAR bad_data x1), 50 bulk_timeout warnings; good-exchange duration median 729 us, p99 1239, max 6212; start-to-start max 6.31 ms, 13 gaps > 4 ms, 0 > 10 ms; all error bytes 0x90 | 3cef6c4 clean |
 | `phase2/stiff_band/stiff_band_id1_20261105_194834.csv.gz` | stiff-band readout (read-only) | "sticky, bench, free flange" | - | - |
 | `phase2/config/config_dump_id1_20261105_194107.json.gz` | actuator config dump | - | - | - |
 
